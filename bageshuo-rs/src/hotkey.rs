@@ -134,32 +134,53 @@ fn parse_simple_key(token: &str) -> Option<Key> {
     None
 }
 
-/// 三种模式的热键绑定。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 三种模式的热键绑定（每种支持多个组合，列表为空时回退默认）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyBindings {
-    pub polish: KeyCombo,
-    pub translate: KeyCombo,
-    pub ask: KeyCombo,
+    pub polish: Vec<KeyCombo>,
+    pub translate: Vec<KeyCombo>,
+    pub ask: Vec<KeyCombo>,
 }
 
 impl Default for HotkeyBindings {
     fn default() -> Self {
         Self {
-            polish: KeyCombo::parse("RightAlt").expect("默认热键合法"),
-            translate: KeyCombo::parse("RightAlt+Shift").expect("默认热键合法"),
-            ask: KeyCombo::parse("RightAlt+Space").expect("默认热键合法"),
+            polish: vec![KeyCombo::parse("RightAlt").expect("默认热键合法")],
+            translate: vec![KeyCombo::parse("RightAlt+Shift").expect("默认热键合法")],
+            ask: vec![KeyCombo::parse("RightAlt+Space").expect("默认热键合法")],
         }
     }
 }
 
 impl HotkeyBindings {
-    /// 从设置里的三个字符串构造；任一非法即报错。
+    /// 从设置里的三个单键字符串构造；任一非法即报错。
     pub fn from_settings(polish: &str, translate: &str, ask: &str) -> Result<Self> {
+        Self::from_settings_lists(
+            &[polish.to_string()],
+            &[translate.to_string()],
+            &[ask.to_string()],
+        )
+    }
+
+    /// 从设置里的三个快捷键列表构造；空白项忽略，整个列表为空时回退默认组合。
+    pub fn from_settings_lists(
+        polish: &[String],
+        translate: &[String],
+        ask: &[String],
+    ) -> Result<Self> {
         Ok(Self {
-            polish: KeyCombo::parse(polish)?,
-            translate: KeyCombo::parse(translate)?,
-            ask: KeyCombo::parse(ask)?,
+            polish: parse_combo_list(polish, "RightAlt")?,
+            translate: parse_combo_list(translate, "RightAlt+Shift")?,
+            ask: parse_combo_list(ask, "RightAlt+Space")?,
         })
+    }
+
+    fn combos_for(&self, action: HotkeyAction) -> &[KeyCombo] {
+        match action {
+            HotkeyAction::Polish => &self.polish,
+            HotkeyAction::Translate => &self.translate,
+            HotkeyAction::Ask => &self.ask,
+        }
     }
 
     /// 按主键 + 修饰键查动作；`ask` 优先于 `translate` 优先于 `polish`（更具体的组合先匹配）。
@@ -170,17 +191,41 @@ impl HotkeyBindings {
         if matches!(key, Key::RightAlt | Key::LeftAlt) {
             runtime.alt = false;
         }
-        for (action, combo) in [
-            (HotkeyAction::Ask, self.ask),
-            (HotkeyAction::Translate, self.translate),
-            (HotkeyAction::Polish, self.polish),
+        for action in [
+            HotkeyAction::Ask,
+            HotkeyAction::Translate,
+            HotkeyAction::Polish,
         ] {
-            if combo.key == key && combo.modifiers == runtime {
+            if self
+                .combos_for(action)
+                .iter()
+                .any(|combo| combo.key == key && combo.modifiers == runtime)
+            {
                 return Some(action);
             }
         }
         None
     }
+
+    /// 该按键是否属于指定动作的任一组合（用于松开判定）。
+    pub fn key_matches_action(&self, action: HotkeyAction, key: Key) -> bool {
+        self.combos_for(action).iter().any(|combo| combo.key == key)
+    }
+}
+
+fn parse_combo_list(list: &[String], default: &str) -> Result<Vec<KeyCombo>> {
+    let mut out = Vec::new();
+    for text in list {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        out.push(KeyCombo::parse(text)?);
+    }
+    if out.is_empty() {
+        out.push(KeyCombo::parse(default)?);
+    }
+    Ok(out)
 }
 
 /// 触发的动作。
@@ -312,7 +357,7 @@ mod win {
             }
         } else if let Some(action) = hook.active {
             if hook.bindings.match_action(key, modifiers) == Some(action)
-                || key_matches_action(&hook.bindings, key, action)
+                || hook.bindings.key_matches_action(action, key)
             {
                 hook.active = None;
                 let _ = hook.tx.send(HotkeyEvent::Released(action));
@@ -320,15 +365,6 @@ mod win {
         }
         drop(guard);
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
-    }
-
-    fn key_matches_action(bindings: &HotkeyBindings, key: Key, action: HotkeyAction) -> bool {
-        let combo = match action {
-            HotkeyAction::Polish => bindings.polish,
-            HotkeyAction::Translate => bindings.translate,
-            HotkeyAction::Ask => bindings.ask,
-        };
-        combo.key == key
     }
 
     fn decode_key(vk: u16) -> Option<Key> {
@@ -509,13 +545,46 @@ mod tests {
     #[test]
     fn default_bindings_are_valid() {
         let bindings = HotkeyBindings::default();
-        assert_eq!(bindings.polish.key, Key::RightAlt);
-        assert!(bindings.translate.modifiers.shift);
-        assert_eq!(bindings.ask.key, Key::Space);
+        assert_eq!(bindings.polish[0].key, Key::RightAlt);
+        assert!(bindings.translate[0].modifiers.shift);
+        assert_eq!(bindings.ask[0].key, Key::Space);
     }
 
     #[test]
     fn from_settings_rejects_invalid() {
-        assert!(HotkeyBindings::from_settings("RightAlt", "", "RightAlt+Space").is_err());
+        assert!(HotkeyBindings::from_settings("RightAlt", "NotAKey", "RightAlt+Space").is_err());
+        assert!(HotkeyBindings::from_settings("RightAlt", "", "RightAlt+Space").is_ok());
+    }
+
+    #[test]
+    fn lists_support_multiple_combos_blank_fallback() {
+        let bindings = HotkeyBindings::from_settings_lists(
+            &["".to_string(), "F8".into(), "Ctrl+K".into()],
+            &["".to_string()],
+            &["Alt+Space".into()],
+        )
+        .expect("bindings");
+        assert_eq!(bindings.polish.len(), 2);
+        assert_eq!(
+            bindings.match_action(Key::F(8), Modifiers::default()),
+            Some(HotkeyAction::Polish)
+        );
+        assert_eq!(
+            bindings.match_action(
+                Key::Letter('K'),
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            Some(HotkeyAction::Polish)
+        );
+        assert_eq!(
+            bindings.translate[0].key,
+            Key::RightAlt,
+            "空列表应回退默认组合"
+        );
+        assert_eq!(bindings.ask[0].key, Key::Space);
+        assert!(HotkeyBindings::from_settings_lists(&["Bad+".into()], &[], &[]).is_err());
     }
 }

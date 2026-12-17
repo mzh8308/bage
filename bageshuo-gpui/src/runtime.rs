@@ -42,8 +42,60 @@ pub struct Runtime {
     /// 热键不可用时的提示（非 Windows 或安装失败）。
     pub hotkey_error: Option<String>,
     active: Arc<Mutex<Option<Active>>>,
-    _listener: Option<HotkeyListener>,
+    /// 热键事件发送端（重装监听器时复用）。
+    hk_tx: Option<tokio::sync::mpsc::UnboundedSender<HotkeyEvent>>,
+    listener: Option<HotkeyListener>,
     _tokio: Option<tokio::runtime::Runtime>,
+}
+
+/// 从设置构造热键绑定：优先使用列表，列表为空时回退到单键字符串。
+fn bindings_from_settings(settings: &SettingsV2) -> bageshuo_rs::Result<HotkeyBindings> {
+    let s = &settings.settings;
+    let pick = |list: &[String], single: &str| -> Vec<String> {
+        let items: Vec<String> = list
+            .iter()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .collect();
+        if items.is_empty() {
+            vec![single.to_string()]
+        } else {
+            items
+        }
+    };
+    HotkeyBindings::from_settings_lists(
+        &pick(&s.polish_hotkeys, &s.polish_hotkey),
+        &pick(&s.translate_hotkeys, &s.translate_hotkey),
+        &pick(&s.ask_hotkeys, &s.ask_hotkey),
+    )
+}
+
+fn install_listener(
+    settings: &SettingsV2,
+    tx: tokio::sync::mpsc::UnboundedSender<HotkeyEvent>,
+) -> (Option<HotkeyListener>, Option<String>) {
+    let fallback = || {
+        HotkeyBindings::from_settings("RightAlt", "RightAlt+Shift", "RightAlt+Space")
+            .expect("默认热键合法")
+    };
+    match bindings_from_settings(settings) {
+        Ok(bindings) => match HotkeyListener::install(bindings, tx) {
+            Ok(listener) => (Some(listener), None),
+            Err(err) => (None, Some(format!("全局热键不可用：{err}"))),
+        },
+        Err(err) => match HotkeyListener::install(fallback(), tx) {
+            Ok(listener) => (
+                Some(listener),
+                Some(format!("热键配置无效，已回退默认：{err}")),
+            ),
+            Err(install_err) => (
+                None,
+                Some(format!(
+                    "热键配置无效（{err}），且默认热键不可用：{install_err}"
+                )),
+            ),
+        },
+    }
 }
 
 impl Runtime {
@@ -64,26 +116,15 @@ impl Runtime {
                     events: Arc::new(Mutex::new(events_rx)),
                     hotkey_error: Some(format!("后台运行时启动失败：{err}")),
                     active,
-                    _listener: None,
+                    hk_tx: None,
+                    listener: None,
                     _tokio: None,
                 };
             }
         };
 
-        let s = &settings.settings;
-        let bindings =
-            HotkeyBindings::from_settings(&s.polish_hotkey, &s.translate_hotkey, &s.ask_hotkey)
-                .or_else(|_| {
-                    HotkeyBindings::from_settings("RightAlt", "RightAlt+Shift", "RightAlt+Space")
-                });
         let (hk_tx, mut hk_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (listener, hotkey_error) = match bindings {
-            Ok(bindings) => match HotkeyListener::install(bindings, hk_tx) {
-                Ok(listener) => (Some(listener), None),
-                Err(err) => (None, Some(format!("全局热键不可用：{err}"))),
-            },
-            Err(err) => (None, Some(format!("热键配置无效：{err}"))),
-        };
+        let (listener, hotkey_error) = install_listener(settings, hk_tx.clone());
 
         let active_for_dispatcher = active.clone();
         let events_for_dispatcher = events_tx;
@@ -165,9 +206,24 @@ impl Runtime {
             events: Arc::new(Mutex::new(events_rx)),
             hotkey_error,
             active,
-            _listener: listener,
+            hk_tx: Some(hk_tx),
+            listener,
             _tokio: Some(tokio_rt),
         }
+    }
+
+    /// 设置里的快捷键变更后重装全局热键监听；成功返回 `None`，失败返回提示。
+    pub fn reload_hotkeys(&mut self, settings: &SettingsV2) -> Option<String> {
+        let Some(tx) = self.hk_tx.clone() else {
+            return Some("后台运行时未启动，无法重载热键".to_string());
+        };
+        if let Some(mut old) = self.listener.take() {
+            old.uninstall();
+        }
+        let (listener, err) = install_listener(settings, tx);
+        self.listener = listener;
+        self.hotkey_error = err.clone();
+        err
     }
 
     /// 取消当前正在进行的听写（例如浮层按 Esc）。

@@ -104,6 +104,14 @@ impl Root {
         cx.activate(true);
     }
 
+    /// 快捷键改动后重装全局热键监听。
+    pub(crate) fn reload_hotkeys(&mut self, cx: &mut Context<Self>) {
+        if let Some(err) = self.runtime.reload_hotkeys(&self.model.settings) {
+            self.model.toast(err);
+        }
+        cx.notify();
+    }
+
     fn on_runtime_event(&mut self, event: UiEvent, cx: &mut Context<Self>) {
         match event {
             UiEvent::Started { action } => {
@@ -238,6 +246,22 @@ impl Root {
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
+        // 录制快捷键期间拦截所有按键。
+        if self.model.recording_hotkey.is_some() {
+            if key == "escape" {
+                self.model.cancel_hotkey_record();
+                self.model.toast("已取消快捷键录制");
+            } else if let Some(combo) = combo_from_keystroke(keystroke) {
+                if self.model.apply_hotkey(&combo) {
+                    self.reload_hotkeys(cx);
+                }
+            } else if !matches!(key, "shift" | "control" | "alt" | "platform") {
+                self.model
+                    .toast("请按下字母、数字、空格、Tab、Enter 或 F1–F12 组合键");
+            }
+            cx.notify();
+            return;
+        }
         if key == "escape" {
             if self.model.recorder.active {
                 self.runtime.cancel_active();
@@ -359,6 +383,54 @@ fn preview_text(text: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
+}
+
+/// 主键名归一化：只接受 `KeyCombo::parse` 支持的键。
+fn normalize_hotkey_key(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    match lower.as_str() {
+        "space" => return Some("Space".to_string()),
+        "tab" => return Some("Tab".to_string()),
+        "enter" => return Some("Enter".to_string()),
+        _ => {}
+    }
+    if let Some(num) = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+        if (1..=12).contains(&num) {
+            return Some(format!("F{num}"));
+        }
+        return None;
+    }
+    let mut chars = raw.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    if ch.is_ascii_alphanumeric() {
+        Some(ch.to_ascii_uppercase().to_string())
+    } else {
+        None
+    }
+}
+
+/// 把 GPUI 按键事件转成设置里的快捷键文本（如 `Ctrl+Alt+Space`）。
+fn combo_from_keystroke(keystroke: &gpui::Keystroke) -> Option<String> {
+    let key = normalize_hotkey_key(&keystroke.key)?;
+    let m = &keystroke.modifiers;
+    let mut parts: Vec<String> = Vec::new();
+    if m.control {
+        parts.push("Ctrl".to_string());
+    }
+    if m.alt {
+        parts.push("Alt".to_string());
+    }
+    if m.shift {
+        parts.push("Shift".to_string());
+    }
+    if m.platform {
+        parts.push("Win".to_string());
+    }
+    parts.push(key);
+    Some(parts.join("+"))
 }
 
 fn main() {

@@ -202,9 +202,11 @@ fn build_windows_tray() -> Result<tray_icon::TrayIcon, Box<dyn std::error::Error
 
     let show = MenuItem::with_id("show", "显示主窗口", true, None);
     let quit = MenuItem::with_id("quit", "退出网易叭哥说", true, None);
-    let menu = Menu::with_items(&[&show, &PredefinedMenuItem::separator(), &quit])?;
+    let separator = PredefinedMenuItem::separator();
+    let menu = Menu::with_items(&[&show, &separator, &quit])?;
 
-    let tray = TrayIconBuilder::with_id("bageshuo")
+    let tray = TrayIconBuilder::new()
+        .with_id("bageshuo")
         .with_tooltip("网易叭哥说")
         .with_icon(icon)
         .with_menu(Box::new(menu))

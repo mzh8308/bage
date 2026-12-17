@@ -174,6 +174,21 @@ impl Recorder {
     }
 }
 
+/// 快捷键配置目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyTarget {
+    Polish,
+    Translate,
+    Ask,
+}
+
+/// 正在录制快捷键（替换当前绑定或追加一个）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HotkeyRecording {
+    pub target: HotkeyTarget,
+    pub append: bool,
+}
+
 /// 应用模型。
 pub struct AppModel {
     pub page: Page,
@@ -197,6 +212,8 @@ pub struct AppModel {
     pub word_input: Option<String>,
     pub toast: Option<(String, Instant)>,
     pub recorder: Recorder,
+    /// 正在录制快捷键的目标；`Some` 时下一次按键写入该快捷键。
+    pub recording_hotkey: Option<HotkeyRecording>,
     /// 是否已配置转写凭据（BAGESHUO_SECRET）。
     pub credentials_ready: bool,
 }
@@ -229,6 +246,7 @@ impl AppModel {
             word_input: None,
             toast: None,
             recorder: Recorder::default(),
+            recording_hotkey: None,
             credentials_ready: std::env::var("BAGESHUO_SECRET")
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false),
@@ -537,6 +555,57 @@ impl AppModel {
             .starts_with("en")
     }
 
+    /// 开始录制快捷键：`append=false` 替换当前绑定，`true` 追加一个组合。
+    pub fn start_hotkey_record(&mut self, target: HotkeyTarget, append: bool) {
+        self.recording_hotkey = Some(HotkeyRecording { target, append });
+    }
+
+    pub fn cancel_hotkey_record(&mut self) {
+        self.recording_hotkey = None;
+    }
+
+    /// 把录制到的快捷键写入设置并落盘；成功返回 `true`（调用方负责重载热键监听）。
+    pub fn apply_hotkey(&mut self, combo: &str) -> bool {
+        let Some(recording) = self.recording_hotkey.take() else {
+            return false;
+        };
+        if let Err(err) = bageshuo_rs::hotkey::KeyCombo::parse(combo) {
+            self.toast(format!("快捷键无效：{err}"));
+            return false;
+        }
+        let mut rejected: Option<String> = None;
+        {
+            let s = &mut self.settings.settings;
+            let (single, list) = match recording.target {
+                HotkeyTarget::Polish => (&mut s.polish_hotkey, &mut s.polish_hotkeys),
+                HotkeyTarget::Translate => (&mut s.translate_hotkey, &mut s.translate_hotkeys),
+                HotkeyTarget::Ask => (&mut s.ask_hotkey, &mut s.ask_hotkeys),
+            };
+            if recording.append {
+                if list.iter().any(|k| k.trim().eq_ignore_ascii_case(combo)) {
+                    rejected = Some("该快捷键已存在".to_string());
+                } else if list.len() >= 4 {
+                    rejected = Some("最多绑定 4 个快捷键".to_string());
+                } else {
+                    list.push(combo.to_string());
+                    if single.trim().is_empty() {
+                        *single = combo.to_string();
+                    }
+                }
+            } else {
+                *single = combo.to_string();
+                *list = vec![combo.to_string()];
+            }
+        }
+        if let Some(message) = rejected {
+            self.toast(message);
+            return false;
+        }
+        self.persist_settings();
+        self.toast(format!("快捷键已设为 {}", combo));
+        true
+    }
+
     pub fn persist_settings(&mut self) {
         if let Err(err) = self.settings_store.save(&self.settings) {
             self.toast(format!("设置保存失败：{err}"));
@@ -637,6 +706,7 @@ mod tests {
             word_input: None,
             toast: None,
             recorder: Recorder::default(),
+            recording_hotkey: None,
             credentials_ready: false,
         }
     }

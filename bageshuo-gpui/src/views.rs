@@ -9,7 +9,7 @@ use gpui::{
     IntoElement, Rgba, SharedString,
 };
 
-use crate::state::{AppModel, Filter, Page, Toggle, VocabFilter};
+use crate::state::{AppModel, Filter, HotkeyTarget, Page, Toggle, VocabFilter};
 use crate::theme as t;
 use crate::Root;
 
@@ -1589,13 +1589,79 @@ fn hotkey_row(
     title: &'static str,
     desc: &'static str,
     keys: Vec<String>,
+    target: HotkeyTarget,
+    recording: bool,
     idx: u64,
     cx: &mut Context<Root>,
 ) -> impl IntoElement {
-    let mut caps = div().flex().flex_row().items_center().gap(px(5.));
-    for k in keys {
-        caps = caps.child(keycap(k));
-    }
+    let caps_inner = if recording {
+        div().flex().flex_row().items_center().gap(px(5.)).child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t::amber())
+                .bg(t::surface())
+                .child(t::label(
+                    "按下快捷键…",
+                    11.5,
+                    FontWeight::MEDIUM,
+                    t::amber(),
+                )),
+        )
+    } else {
+        let mut caps = div().flex().flex_row().items_center().gap(px(5.));
+        for k in keys {
+            caps = caps.child(keycap(k));
+        }
+        caps
+    };
+    let caps = div()
+        .id(ElementId::NamedInteger(
+            SharedString::from("record-hotkey"),
+            idx,
+        ))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this: &mut Root, _: &ClickEvent, _, cx| {
+            this.model.start_hotkey_record(target, false);
+            cx.notify();
+        }))
+        .child(caps_inner);
+    let secondary = if recording {
+        div()
+            .id(ElementId::NamedInteger(
+                SharedString::from("cancel-hotkey"),
+                idx,
+            ))
+            .cursor_pointer()
+            .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
+                this.model.cancel_hotkey_record();
+                cx.notify();
+            }))
+            .child(t::label("取消录制", 10.5, FontWeight::NORMAL, t::muted()))
+    } else {
+        div()
+            .id(ElementId::NamedInteger(
+                SharedString::from("add-hotkey"),
+                idx,
+            ))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this: &mut Root, _: &ClickEvent, _, cx| {
+                this.model.start_hotkey_record(target, true);
+                cx.notify();
+            }))
+            .child(t::label(
+                "+ 添加另一个",
+                10.5,
+                FontWeight::NORMAL,
+                t::muted(),
+            ))
+    };
     div()
         .flex()
         .flex_row()
@@ -1620,24 +1686,7 @@ fn hotkey_row(
                 .items_end()
                 .gap(px(5.))
                 .child(caps)
-                .child(
-                    div()
-                        .id(ElementId::NamedInteger(
-                            SharedString::from("add-hotkey"),
-                            idx,
-                        ))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
-                            this.model.toast("快捷键录制将在接入全局钩子后可用");
-                            cx.notify();
-                        }))
-                        .child(t::label(
-                            "+ 添加另一个",
-                            10.5,
-                            FontWeight::NORMAL,
-                            t::muted(),
-                        )),
-                ),
+                .child(secondary),
         )
 }
 
@@ -1836,6 +1885,12 @@ pub fn settings(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         &model.settings.settings.translate_hotkeys,
         &["Right Alt", "Shift"],
     );
+    let polish_recording = model
+        .recording_hotkey
+        .is_some_and(|r| r.target == HotkeyTarget::Polish);
+    let translate_recording = model
+        .recording_hotkey
+        .is_some_and(|r| r.target == HotkeyTarget::Translate);
     let hotkey_card = div()
         .flex()
         .flex_col()
@@ -1851,6 +1906,8 @@ pub fn settings(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             "语音润色快捷键",
             "LLM 整理 ASR 原文",
             polish_keys,
+            HotkeyTarget::Polish,
+            polish_recording,
             1,
             cx,
         ))
@@ -1859,6 +1916,8 @@ pub fn settings(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             "翻译快捷键",
             "翻译已选中的目标语言",
             translate_keys,
+            HotkeyTarget::Translate,
+            translate_recording,
             2,
             cx,
         ));

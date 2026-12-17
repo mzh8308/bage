@@ -1,0 +1,107 @@
+{
+  "acquisition": {
+    "downloadId": "<string>",
+    "ocpxCode": "<string>",
+    "receiptStatus": "<string>",
+    "cohort": "<string>",
+    "installStartedAtMs": "<number>",
+    "firstReadyAtMs": "<number>",
+    "firstUseAtMs": "<number>",
+    "firstLoginAtMs": "<number>",
+    "firstVoiceAtMs": "<number>",
+    "newActiveReported": "<bool>",
+    "firstLoginReported": "<bool>",
+    "firstVoiceReported": "<bool>"
+  },
+  "installChannel": "<string>",
+  "deviceId": "<string>",
+  "sentryDailyAliveDays": {
+    "production": "<string>"
+  },
+  "settings": {
+    "theme": "<string>",
+    "uiLanguage": "<string>",
+    "polishHotkey": "<string>",
+    "translateHotkey": "<string>",
+    "askHotkey": "<string>",
+    "polishHotkeys": [
+      "<string>"
+    ],
+    "translateHotkeys": [
+      "<string>"
+    ],
+    "askHotkeys": [
+      "<string>"
+    ],
+    "asrLang": "<string>",
+    "bookedWords": "<string>",
+    "targetLanguage": "<string>",
+    "autoPaste": "<bool>",
+    "smartPolish": "<bool>",
+    "removeTrailingPeriod": "<bool>",
+    "keepHistory": "<bool>",
+    "historyRetentionDays": "<number>",
+    "showDictationResult": "<bool>",
+    "showTranslationResult": "<bool>",
+    "showLiveTranscript": "<bool>",
+    "desktopPetEnabled": "<bool>",
+    "desktopPetSize": "<number>",
+    "desktopPetAppearance": "<string>",
+    "launchAtStartup": "<bool>",
+    "hideMainWindowOnStartup": "<bool>",
+    "microphoneDeviceId": "<string>",
+    "interactionSounds": "<bool>",
+    "muteOtherAudioDuringInput": "<bool>",
+    "whisperMode": "<bool>",
+    "showInDock": "<bool>",
+    "testModeEnabled": "<bool>",
+    "realtimeServerBaseUrl": "<string>",
+    "realtimeWebsocketUrl": "<string>"
+  },
+  "login": {
+    "loggedIn": "<bool>",
+    "method": "<string>",
+    "account": "<string>",
+    "userId": "<string>",
+    "nickname": "<string>",
+    "avatar": "<string>",
+    "pci": "<string>",
+    "pc": "<string>",
+    "tp": "<string>",
+    "loggedInAt": "<string>"
+  },
+  "accountSessionToken": "<string>",
+  "history": [],
+  "accountProfiles": {
+    "account-9ee5cc91bd9be5adcaa7267af37d4f13": {
+      "history": [],
+      "bookedWords": "<string>",
+      "audioStorageKey": "<string>",
+      "historyStorageKey": "<string>",
+      "historyRetention": {
+        "keepHistory": "<bool>",
+        "historyRetentionDays": "<number>"
+      }
+    },
+    "guest": {
+      "history": [],
+      "bookedWords": "<string>",
+      "audioStorageKey": "<string>",
+      "historyStorageKey": "<string>",
+      "historyRetention": {
+        "keepHistory": "<bool>",
+        "historyRetentionDays": "<null>"
+      }
+    }
+  },
+  "recorderShortcutTipShown": "<bool>",
+  "launchPopupDisplays": {},
+  "typingHintLastShownAtMs": "<number>",
+  "desktopPetNoticeActivity": {
+    "firstSeenAtMs": "<number>",
+    "lastUsedAtMs": "<number>"
+  },
+  "fnUsageOverride": "<null>",
+  "legacyInstallation": "<bool>",
+  "legacyAutostartCleanupComplete": "<bool>"
+}

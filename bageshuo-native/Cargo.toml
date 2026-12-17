@@ -1,0 +1,14 @@
+[package]
+name = "bageshuo-native"
+version = "0.1.0"
+edition = "2021"
+description = "网易叭哥说 · Rust 原生 WebView 壳（加载 100% 原版前端）"
+
+[[bin]]
+name = "bageshuo-native"
+path = "src/main.rs"
+
+[dependencies]
+wry = "0.58"
+tao = "0.38"
+tiny_http = "0.12"

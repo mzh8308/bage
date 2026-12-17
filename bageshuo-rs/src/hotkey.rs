@@ -361,7 +361,7 @@ mod win {
     pub(super) fn run(
         bindings: HotkeyBindings,
         tx: UnboundedSender<HotkeyEvent>,
-    ) -> Result<u32, String> {
+    ) -> std::result::Result<u32, String> {
         {
             let mut guard = state().lock().map_err(|_| "热键状态锁失效".to_string())?;
             *guard = Some(HookState {
@@ -395,7 +395,7 @@ impl HotkeyListener {
         bindings: HotkeyBindings,
         tx: tokio::sync::mpsc::UnboundedSender<HotkeyEvent>,
     ) -> Result<Self> {
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::result::Result<u32, String>>();
         let handle = std::thread::Builder::new()
             .name("bageshuo-hotkey".into())
             .spawn(move || match win::run(bindings, tx) {

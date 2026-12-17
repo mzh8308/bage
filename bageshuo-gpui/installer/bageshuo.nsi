@@ -5,7 +5,7 @@
 !define PUBLISHER "BageShuo"
 
 Name "${APP_NAME}"
-OutFile "..\dist\bageshuo-setup-x64.exe"
+OutFile "..\..\dist\bageshuo-setup-x64.exe"
 InstallDir "$LOCALAPPDATA\${APP_ID}"
 InstallDirRegKey HKCU "Software\${APP_ID}" "InstallDir"
 RequestExecutionLevel user

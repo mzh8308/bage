@@ -569,7 +569,6 @@ name = "bageshuo-rs"
 version = "0.1.0"
 dependencies = [
  "arboard",
- "base64 0.22.1",
  "chrono",
  "cpal",
  "dirs 5.0.1",
@@ -580,7 +579,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "thiserror 1.0.69",
  "tokio",
  "tokio-tungstenite",

@@ -18,6 +18,9 @@ Thumbs.db
 *.log
 *.tmp
 
+# 构建产物二进制：一律走 GitHub Releases，不入库
+*.exe
+
 # 原版前端产物：内含第三方签名凭据，仅本地保留，不入库
 reference/original-app/frontend/
 bageshuo-native/www/

@@ -144,7 +144,7 @@ pub fn longest_streak(entries: &[HistoryEntry]) -> i64 {
 
 /// 把毫秒时长格式化成 `7h33min` / `33min`。
 pub fn format_duration(ms: i64) -> String {
-    let minutes = (ms.max(0) / 60_000) as i64;
+    let minutes = ms.max(0) / 60_000;
     let hours = minutes / 60;
     let rest = minutes % 60;
     if hours > 0 {

@@ -49,6 +49,8 @@ impl Root {
         // 轮询后台事件（热键 / 听写链路）与托盘事件，在主线程更新状态。
         let events = runtime.events.clone();
         let tray = Tray::start();
+        let overlay_state = Arc::new(Mutex::new(OverlayState::default()));
+        let overlay_state_poll = overlay_state.clone();
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(40))
@@ -63,7 +65,11 @@ impl Root {
                 out
             };
             let tray_events = tray.poll();
-            if batch.is_empty() && tray_events.is_empty() {
+            let overlay_tick = overlay_state_poll
+                .lock()
+                .map(|s| s.recorder.active)
+                .unwrap_or(false);
+            if batch.is_empty() && tray_events.is_empty() && !overlay_tick {
                 continue;
             }
             let updated = this.update(cx, |root, cx| {
@@ -75,6 +81,9 @@ impl Root {
                 }
                 for event in batch {
                     root.on_runtime_event(event, cx);
+                }
+                if overlay_tick {
+                    root.refresh_overlay(cx);
                 }
             });
             if updated.is_err() {
@@ -88,7 +97,7 @@ impl Root {
             focus: cx.focus_handle(),
             runtime,
             overlay: None,
-            overlay_state: Arc::new(Mutex::new(OverlayState::default())),
+            overlay_state,
             overlay_gen: 0,
             main_handle: None,
         }
@@ -126,13 +135,15 @@ impl Root {
                     phase: "正在连接…".to_string(),
                     ..Default::default()
                 };
+                self.sync_overlay();
                 if let Ok(mut state) = self.overlay_state.lock() {
-                    state.recorder = self.model.recorder.clone();
                     state.action_label = label.to_string();
-                    state.show_partial = self.model.settings.settings.show_live_transcript;
                 }
                 self.show_overlay(cx);
                 self.refresh_overlay(cx);
+                if self.model.settings.settings.interaction_sounds {
+                    state::play_cue();
+                }
                 cx.notify();
             }
             UiEvent::Update(update) => {
@@ -163,6 +174,7 @@ impl Root {
                     }
                     PipelineUpdate::HistorySaved { .. } => {}
                 }
+                self.sync_overlay();
                 self.refresh_overlay(cx);
                 cx.notify();
             }
@@ -186,8 +198,12 @@ impl Root {
                     }
                     (None, None) => {}
                 }
+                self.sync_overlay();
                 self.refresh_overlay(cx);
                 self.schedule_overlay_close(cx);
+                if self.model.settings.settings.interaction_sounds {
+                    state::play_cue();
+                }
                 cx.notify();
             }
         }
@@ -195,6 +211,8 @@ impl Root {
 
     fn show_overlay(&mut self, cx: &mut Context<Self>) {
         if self.overlay.is_some() {
+            // 复用了还开着的结果浮层：使旧的自动关闭任务失效。
+            self.overlay_gen = self.overlay_gen.wrapping_add(1);
             return;
         }
         let state = self.overlay_state.clone();
@@ -222,6 +240,14 @@ impl Root {
     fn refresh_overlay(&self, cx: &mut Context<Self>) {
         if let Some(handle) = &self.overlay {
             let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+
+    /// 把最新的 recorder 状态同步给浮层窗口（首次打开与后续每次更新都走这里）。
+    fn sync_overlay(&self) {
+        if let Ok(mut state) = self.overlay_state.lock() {
+            state.recorder = self.model.recorder.clone();
+            state.show_partial = self.model.settings.settings.show_live_transcript;
         }
     }
 
@@ -267,7 +293,7 @@ impl Root {
             if self.model.recorder.active {
                 self.runtime.cancel_active();
             }
-            self.model.search_active = false;
+            self.model.close_search();
             self.model.word_input = None;
         } else if key == "backspace" {
             if self.model.search_active {

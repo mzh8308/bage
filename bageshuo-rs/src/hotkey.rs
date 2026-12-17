@@ -185,31 +185,42 @@ impl HotkeyBindings {
 
     /// 按主键 + 修饰键查动作；`ask` 优先于 `translate` 优先于 `polish`（更具体的组合先匹配）。
     ///
-    /// 主键是 Alt 键时忽略运行时的 Alt 位（Alt 状态由该键自身产生）。
+    /// 主键是 Alt 键时忽略运行时的 Alt 位（Alt 状态由该键自身产生）；
+    /// 组合未要求 Ctrl 时忽略 AltGr（部分布局上 RightAlt 会附带 LCtrl）。
     pub fn match_action(&self, key: Key, modifiers: Modifiers) -> Option<HotkeyAction> {
-        let mut runtime = modifiers;
-        if matches!(key, Key::RightAlt | Key::LeftAlt) {
-            runtime.alt = false;
-        }
-        for action in [
+        [
             HotkeyAction::Ask,
             HotkeyAction::Translate,
             HotkeyAction::Polish,
-        ] {
-            if self
-                .combos_for(action)
+        ]
+        .into_iter()
+        .find(|&action| {
+            self.combos_for(action)
                 .iter()
-                .any(|combo| combo.key == key && combo.modifiers == runtime)
-            {
-                return Some(action);
-            }
-        }
-        None
+                .any(|combo| combo.key == key && combo.matches_runtime(key, modifiers))
+        })
     }
 
     /// 该按键是否属于指定动作的任一组合（用于松开判定）。
     pub fn key_matches_action(&self, action: HotkeyAction, key: Key) -> bool {
         self.combos_for(action).iter().any(|combo| combo.key == key)
+    }
+}
+
+impl KeyCombo {
+    /// 运行时修饰键是否满足本组合。
+    ///
+    /// Alt 键作主键时忽略其自身产生的 Alt 位；AltGr 附带的 Ctrl 在组合未要求 Ctrl 时忽略。
+    pub(crate) fn matches_runtime(&self, key: Key, modifiers: Modifiers) -> bool {
+        let mut runtime = modifiers;
+        let is_alt_key = matches!(key, Key::RightAlt | Key::LeftAlt);
+        if is_alt_key {
+            runtime.alt = false;
+        }
+        if !self.modifiers.ctrl && (is_alt_key || self.modifiers.alt) {
+            runtime.ctrl = false;
+        }
+        self.modifiers == runtime
     }
 }
 
@@ -298,26 +309,143 @@ mod win {
     use std::sync::{Mutex, OnceLock};
 
     use tokio::sync::mpsc::UnboundedSender;
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-        UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-        WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, DispatchMessageW, GetMessageW, KillTimer, SetTimer, SetWindowsHookExW,
+        TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+        WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
     };
 
     use super::{HotkeyAction, HotkeyBindings, HotkeyEvent, Key, Modifiers};
 
+    /// 组合键前缀等待时长：先按下 RightAlt 后，在此窗口内按下 Space/Shift 视为组合键。
+    const CHORD_WAIT_MS: u32 = 130;
+
+    /// 正在进行的热键（记录松开判定所需的键）。
+    #[derive(Clone)]
+    struct Active {
+        action: HotkeyAction,
+        key: Key,
+        watch_alt: bool,
+        watch_shift: bool,
+        watch_ctrl: bool,
+        watch_win: bool,
+    }
+
+    impl Active {
+        fn from_match(
+            bindings: &HotkeyBindings,
+            action: HotkeyAction,
+            key: Key,
+            modifiers: Modifiers,
+        ) -> Self {
+            let combo = bindings
+                .combos_for(action)
+                .iter()
+                .find(|c| c.key == key && c.matches_runtime(key, modifiers))
+                .copied();
+            match combo {
+                Some(c) => Self {
+                    action,
+                    key: c.key,
+                    watch_alt: c.modifiers.alt || matches!(c.key, Key::RightAlt | Key::LeftAlt),
+                    watch_shift: c.modifiers.shift,
+                    watch_ctrl: c.modifiers.ctrl,
+                    watch_win: c.modifiers.win,
+                },
+                None => Self {
+                    action,
+                    key,
+                    watch_alt: false,
+                    watch_shift: false,
+                    watch_ctrl: false,
+                    watch_win: false,
+                },
+            }
+        }
+    }
+
+    struct Pending {
+        active: Active,
+        timer_id: usize,
+    }
+
     struct HookState {
         tx: UnboundedSender<HotkeyEvent>,
         bindings: HotkeyBindings,
-        active: Option<HotkeyAction>,
+        active: Option<Active>,
+        pending: Option<Pending>,
     }
 
     static STATE: OnceLock<Mutex<Option<HookState>>> = OnceLock::new();
 
     fn state() -> &'static Mutex<Option<HookState>> {
         STATE.get_or_init(|| Mutex::new(None))
+    }
+
+    /// 是否存在「以 RightAlt 为前缀」的其它动作组合（需要延迟判定单键 Polish）。
+    fn has_right_alt_chords(bindings: &HotkeyBindings, excluding: HotkeyAction) -> bool {
+        [
+            HotkeyAction::Polish,
+            HotkeyAction::Translate,
+            HotkeyAction::Ask,
+        ]
+        .into_iter()
+        .filter(|a| *a != excluding)
+        .flat_map(|a| bindings.combos_for(a).iter())
+        .any(|combo| match combo.key {
+            Key::RightAlt | Key::LeftAlt => {
+                combo.modifiers.shift || combo.modifiers.ctrl || combo.modifiers.win
+            }
+            _ => combo.modifiers.alt,
+        })
+    }
+
+    fn kill_timer(timer_id: usize) {
+        unsafe {
+            let _ = KillTimer(HWND::default(), timer_id);
+        }
+    }
+
+    fn send_press(hook: &HookState, active: Active) {
+        let _ = hook.tx.send(HotkeyEvent::Pressed(active.action));
+    }
+
+    /// 消息循环收到 WM_TIMER：把等待中的 RightAlt 提升为单键动作。
+    fn on_timer() {
+        let mut guard = match state().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(hook) = guard.as_mut() else {
+            return;
+        };
+        let Some(pending) = hook.pending.take() else {
+            return;
+        };
+        kill_timer(pending.timer_id);
+        if hook.active.is_none() {
+            send_press(hook, pending.active.clone());
+            hook.active = Some(pending.active);
+        }
+    }
+
+    /// 用当前按键 + 修饰键匹配动作；命中后切换为 active 并上报 Pressed。
+    fn activate(hook: &mut HookState, key: Key, modifiers: Modifiers) -> bool {
+        let Some(action) = hook.bindings.match_action(key, modifiers) else {
+            return false;
+        };
+        let active = Active::from_match(&hook.bindings, action, key, modifiers);
+        send_press(hook, active.clone());
+        hook.active = Some(active);
+        true
+    }
+
+    fn release(hook: &mut HookState) {
+        if let Some(active) = hook.active.take() {
+            let _ = hook.tx.send(HotkeyEvent::Released(active.action));
+        }
     }
 
     pub(super) unsafe extern "system" fn hook_proc(
@@ -335,12 +463,28 @@ mod win {
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        // 忽略程序注入的按键（自动粘贴等），避免自触发。
+        if info.flags.0 & LLKHF_INJECTED.0 != 0 {
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        }
         let vk = info.vkCode as u16;
-        let key = match decode_key(vk) {
-            Some(key) => key,
-            None => return unsafe { CallNextHookEx(None, code, wparam, lparam) },
-        };
-        let modifiers = current_modifiers();
+        let mut modifiers = current_modifiers();
+        // 修饰键本身不在 decode_key 中，这里单独处理按下/松开。
+        // 低级钩子可能上报通用码（0x10–0x12）或左右区分码（0xA0–0xA3）。
+        let is_shift = matches!(vk, 0x10 | 0xA0 | 0xA1);
+        let is_ctrl = matches!(vk, 0x11 | 0xA2 | 0xA3);
+        let is_alt_mod = vk == 0x12;
+        let is_win = matches!(vk, 0x5B | 0x5C);
+        if is_shift {
+            modifiers.shift = is_down;
+        } else if is_ctrl {
+            modifiers.ctrl = is_down;
+        } else if is_alt_mod {
+            modifiers.alt = is_down;
+        } else if is_win {
+            modifiers.win = is_down;
+        }
+
         let mut guard = match state().lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -348,19 +492,125 @@ mod win {
         let Some(hook) = guard.as_mut() else {
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         };
-        if is_down {
-            if hook.active.is_none() {
-                if let Some(action) = hook.bindings.match_action(key, modifiers) {
-                    hook.active = Some(action);
-                    let _ = hook.tx.send(HotkeyEvent::Pressed(action));
+
+        // 修饰键：用于 RightAlt 前缀组合（如先按 RightAlt 再按 Shift）与松开判定。
+        if is_shift || is_ctrl || is_alt_mod || is_win {
+            if is_down {
+                if let Some(pending) = hook.pending.take() {
+                    let pending_active = pending.active;
+                    // 组合键仍以 RightAlt 为主键时匹配（RightAlt+Shift）。
+                    if let Some(action) = hook.bindings.match_action(
+                        Key::RightAlt,
+                        Modifiers {
+                            alt: true,
+                            ..modifiers
+                        },
+                    ) {
+                        if action != pending_active.action {
+                            kill_timer(pending.timer_id);
+                            let active = Active::from_match(
+                                &hook.bindings,
+                                action,
+                                Key::RightAlt,
+                                modifiers,
+                            );
+                            send_press(hook, active.clone());
+                            hook.active = Some(active);
+                            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                        }
+                    }
+                    // 与组合无关的修饰键：恢复单键动作。
+                    kill_timer(pending.timer_id);
+                    send_press(hook, pending_active.clone());
+                    hook.active = Some(pending_active);
+                }
+            } else if let Some(active) = hook.active.as_ref() {
+                let should_release = (is_shift && active.watch_shift)
+                    || (is_ctrl && active.watch_ctrl)
+                    || (is_win && active.watch_win)
+                    || (is_alt_mod && active.watch_alt);
+                if should_release {
+                    release(hook);
                 }
             }
-        } else if let Some(action) = hook.active {
-            if hook.bindings.match_action(key, modifiers) == Some(action)
-                || hook.bindings.key_matches_action(action, key)
-            {
-                hook.active = None;
-                let _ = hook.tx.send(HotkeyEvent::Released(action));
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        }
+
+        let Some(key) = decode_key(vk) else {
+            // 非绑定键：若仍在等待 RightAlt 组合，视为放弃组合，恢复单键动作。
+            if is_down {
+                if let Some(pending) = hook.pending.take() {
+                    kill_timer(pending.timer_id);
+                    if hook.active.is_none() {
+                        send_press(hook, pending.active.clone());
+                        hook.active = Some(pending.active);
+                    }
+                }
+            }
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        };
+
+        if is_down {
+            // 已有等待中的 RightAlt：检查是否构成组合键。
+            if let Some(pending) = hook.pending.take() {
+                let pending_active = pending.active;
+                let mut chord_mods = modifiers;
+                if pending_active.key == Key::RightAlt {
+                    chord_mods.alt = true;
+                }
+                if let Some(action) = hook.bindings.match_action(key, chord_mods) {
+                    if action != pending_active.action || key != pending_active.key {
+                        kill_timer(pending.timer_id);
+                        let active = Active::from_match(&hook.bindings, action, key, chord_mods);
+                        send_press(hook, active.clone());
+                        hook.active = Some(active);
+                        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                    }
+                }
+                // 不构成组合：恢复单键并按原逻辑处理本次按键。
+                kill_timer(pending.timer_id);
+                send_press(hook, pending_active.clone());
+                hook.active = Some(pending_active);
+            }
+
+            if hook.active.is_some() {
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
+
+            // RightAlt 单键可能是组合键前缀：延迟 CHORD_WAIT_MS 再判定。
+            if matches!(key, Key::RightAlt | Key::LeftAlt) {
+                if let Some(action) = hook.bindings.match_action(key, modifiers) {
+                    if action == HotkeyAction::Polish
+                        && has_right_alt_chords(&hook.bindings, action)
+                    {
+                        let active = Active::from_match(&hook.bindings, action, key, modifiers);
+                        let timer_id = unsafe { SetTimer(HWND::default(), 0, CHORD_WAIT_MS, None) };
+                        if timer_id != 0 {
+                            hook.pending = Some(Pending { active, timer_id });
+                        } else {
+                            send_press(hook, active.clone());
+                            hook.active = Some(active);
+                        }
+                        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                    }
+                }
+            }
+
+            activate(hook, key, modifiers);
+        } else {
+            // 等待中的 RightAlt 在组合键形成前松开：按一次点按处理。
+            if let Some(pending) = hook.pending.take() {
+                kill_timer(pending.timer_id);
+                send_press(hook, pending.active.clone());
+                hook.active = Some(pending.active);
+            }
+            if let Some(active) = hook.active.as_ref() {
+                let should_release = key == active.key
+                    || hook.bindings.key_matches_action(active.action, key)
+                    || (matches!(key, Key::RightAlt | Key::LeftAlt) && active.watch_alt);
+                if should_release {
+                    release(hook);
+                }
             }
         }
         drop(guard);
@@ -394,32 +644,62 @@ mod win {
         }
     }
 
+    /// 运行钩子消息循环；`ready_tx` 在钩子安装成功后（进入循环前）立即发送线程 id。
     pub(super) fn run(
         bindings: HotkeyBindings,
         tx: UnboundedSender<HotkeyEvent>,
-    ) -> std::result::Result<u32, String> {
+        ready_tx: std::sync::mpsc::Sender<std::result::Result<u32, String>>,
+    ) {
         {
-            let mut guard = state().lock().map_err(|_| "热键状态锁失效".to_string())?;
+            let mut guard = match state().lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    let _ = ready_tx.send(Err("热键状态锁失效".to_string()));
+                    return;
+                }
+            };
             *guard = Some(HookState {
                 tx,
                 bindings,
                 active: None,
+                pending: None,
             });
         }
         unsafe {
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0)
-                .map_err(|e| format!("安装键盘钩子失败: {}", e))?;
+            let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) {
+                Ok(hook) => hook,
+                Err(err) => {
+                    if let Ok(mut guard) = state().lock() {
+                        *guard = None;
+                    }
+                    let _ = ready_tx.send(Err(format!("安装键盘钩子失败: {}", err)));
+                    return;
+                }
+            };
             let thread_id = windows::Win32::System::Threading::GetCurrentThreadId();
+            let _ = ready_tx.send(Ok(thread_id));
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            loop {
+                let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
+                if ret.0 <= 0 {
+                    break;
+                }
+                if msg.message == WM_TIMER {
+                    on_timer();
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let _ = UnhookWindowsHookEx(hook);
             if let Ok(mut guard) = state().lock() {
+                if let Some(hook_state) = guard.as_mut() {
+                    if let Some(pending) = hook_state.pending.take() {
+                        kill_timer(pending.timer_id);
+                    }
+                }
                 *guard = None;
             }
-            Ok(thread_id)
+            let _ = UnhookWindowsHookEx(hook);
         }
     }
 }
@@ -434,14 +714,7 @@ impl HotkeyListener {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::result::Result<u32, String>>();
         let handle = std::thread::Builder::new()
             .name("bageshuo-hotkey".into())
-            .spawn(move || match win::run(bindings, tx) {
-                Ok(thread_id) => {
-                    let _ = ready_tx.send(Ok(thread_id));
-                }
-                Err(err) => {
-                    let _ = ready_tx.send(Err(err));
-                }
-            })
+            .spawn(move || win::run(bindings, tx, ready_tx))
             .map_err(|e| BsError::Unsupported(format!("热键线程创建失败: {}", e)))?;
 
         match ready_rx.recv_timeout(std::time::Duration::from_secs(3)) {
@@ -538,7 +811,31 @@ mod tests {
                 }
             ),
             Some(HotkeyAction::Polish),
-            "运行时 Alt 位由 RightAlt 自身产生，应被忽略"
+            "RightAlt 主键应忽略自身产生的 Alt 位"
+        );
+        assert_eq!(
+            bindings.match_action(
+                Key::RightAlt,
+                Modifiers {
+                    alt: true,
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            Some(HotkeyAction::Polish),
+            "AltGr 附带的 Ctrl 应被忽略"
+        );
+        assert_eq!(
+            bindings.match_action(
+                Key::Space,
+                Modifiers {
+                    alt: true,
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            Some(HotkeyAction::Ask),
+            "RightAlt+Space 在 AltGr 布局附带 LCtrl 时仍应匹配"
         );
     }
 

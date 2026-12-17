@@ -167,7 +167,7 @@ pub fn sidebar(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             .hover(|s| s.bg(t::nav_active()))
             .on_click(cx.listener(move |this: &mut Root, _: &ClickEvent, _, cx| {
                 this.model.page = page;
-                this.model.search_active = false;
+                this.model.close_search();
                 this.model.confirm_clear = false;
                 this.model.word_input = None;
                 cx.notify();
@@ -297,7 +297,7 @@ pub fn sidebar(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                     .hover(|s| s.bg(t::nav_active()))
                     .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
                         this.model.page = Page::Settings;
-                        this.model.search_active = false;
+                        this.model.close_search();
                         cx.notify();
                     }))
                     .child(icon(
@@ -778,7 +778,6 @@ pub fn history(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                 .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
                     if this.model.confirm_clear {
                         this.model.clear_history();
-                        this.model.toast("已清空本地历史记录");
                     } else {
                         this.model.confirm_clear = true;
                         this.model.toast("再次点击 ⋮ 确认清空全部本地历史");
@@ -861,7 +860,7 @@ pub fn history(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         )));
     }
     if groups.is_empty() {
-        let empty_text = if model.search_query.trim().is_empty() {
+        let empty_text = if model.active_search_query().is_empty() {
             "暂无历史记录"
         } else {
             "没有匹配的记录"
@@ -1249,7 +1248,7 @@ pub fn vocabulary(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement 
                 .cursor_pointer()
                 .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, window, cx| {
                     this.model.word_input = Some(String::new());
-                    this.model.search_active = false;
+                    this.model.close_search();
                     window.focus(&this.focus);
                     cx.notify();
                 }))
@@ -1395,7 +1394,7 @@ pub fn vocabulary(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement 
         .w_full()
         .overflow_y_scroll();
     if words.is_empty() {
-        let empty_text = if !model.search_query.trim().is_empty() {
+        let empty_text = if !model.active_search_query().is_empty() {
             "没有匹配的词条"
         } else if model.vocab_filter == VocabFilter::Auto {
             "暂无自动识别的词条"

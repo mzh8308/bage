@@ -189,6 +189,16 @@ pub struct HotkeyRecording {
     pub append: bool,
 }
 
+/// 播放一次提示音（Windows 系统提示音；其他平台无操作）。
+pub fn play_cue() {
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+            windows::Win32::UI::WindowsAndMessaging::MB_OK,
+        );
+    }
+}
+
 /// 同步系统开机自启项（Windows 写 `HKCU\...\Run`；其他平台无操作）。
 pub fn sync_autostart(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
@@ -288,12 +298,26 @@ impl AppModel {
         model
     }
 
-    /// 重新读取原版配置里的 `login` 登录态。
+    /// 重新读取原版配置里的 `login` 登录态，并同步内存 `settings.extra` 中的登录凭据。
+    ///
+    /// 外部登录后配置会变化；若不回写内存，之后保存任意设置就会用旧 extra 覆盖磁盘上的新登录态。
     pub fn refresh_account(&mut self) {
-        let login = bageshuo_rs::auth::LoginState::load(&self.settings_store);
+        let raw = self.settings_store.load_raw_json();
+        let login = bageshuo_rs::auth::LoginState::from_value(&raw);
         self.logged_in = login.is_logged_in();
         self.account_name = login.display_name();
         self.avatar_initial = login.initial();
+        let extra = &mut self.settings.extra.0;
+        for key in ["login", "accountSessionToken"] {
+            match raw.get(key) {
+                Some(value) => {
+                    extra.insert(key.to_string(), value.clone());
+                }
+                None => {
+                    extra.remove(key);
+                }
+            }
+        }
     }
 
     /// 打开系统浏览器登录页。
@@ -314,15 +338,33 @@ impl AppModel {
         }
     }
 
-    /// 退出登录：清除配置中的 `login` 与 `accountSessionToken`。
+    /// 退出登录：清除配置中的 `login` 与 `accountSessionToken`，并同步清掉内存 extra。
     pub fn logout_account(&mut self) {
         match bageshuo_rs::auth::LoginState::clear(&self.settings_store) {
             Ok(()) => {
+                let extra = &mut self.settings.extra.0;
+                extra.remove("login");
+                extra.remove("accountSessionToken");
                 self.refresh_account();
                 self.toast("已退出登录");
             }
             Err(err) => self.toast(format!("退出登录失败：{err}")),
         }
+    }
+
+    /// 当前生效的搜索关键词：搜索框关闭时恒为空，避免隐藏的旧关键词静默过滤其他页面。
+    pub fn active_search_query(&self) -> &str {
+        if self.search_active {
+            self.search_query.trim()
+        } else {
+            ""
+        }
+    }
+
+    /// 关闭搜索并清空关键词。
+    pub fn close_search(&mut self) {
+        self.search_active = false;
+        self.search_query.clear();
     }
 
     fn open_store(&mut self) {
@@ -371,7 +413,7 @@ impl AppModel {
 
     /// 当前筛选 + 搜索后的条目。
     pub fn visible_entries(&self) -> Vec<HistoryEntry> {
-        let query = self.search_query.trim().to_lowercase();
+        let query = self.active_search_query().to_lowercase();
         self.entries
             .iter()
             .filter(|e| self.filter.matches(e.display_mode))
@@ -498,7 +540,7 @@ impl AppModel {
 
     /// 词典筛选 + 搜索后的条目：原版分「手动添加 / 自动识别」，本地统一视为手动添加。
     pub fn visible_words(&self) -> Vec<String> {
-        let query = self.search_query.trim().to_lowercase();
+        let query = self.active_search_query().to_lowercase();
         let all = match self.vocab_filter {
             VocabFilter::All | VocabFilter::Manual => self.words(),
             VocabFilter::Auto => Vec::new(),
@@ -779,10 +821,53 @@ mod tests {
         m.filter = Filter::Translate;
         assert!(m.visible_entries().is_empty());
         m.filter = Filter::All;
+        m.search_active = true;
         m.search_query = "演示".into();
         assert_eq!(m.visible_entries().len(), 1);
         m.search_query = "不存在".into();
         assert!(m.visible_entries().is_empty());
+        // 关闭搜索后不再受旧关键词过滤（即使关键词没清）。
+        m.close_search();
+        assert_eq!(m.visible_entries().len(), 1);
+        m.search_active = false;
+        m.search_query = "不存在".into();
+        assert_eq!(m.visible_entries().len(), 1, "搜索未激活时不应用关键词");
+    }
+
+    #[test]
+    fn logout_clears_in_memory_login_and_refresh_syncs_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut m = model_in(dir.path());
+        let raw = r#"{
+            "login": {"loggedIn": true, "account": "13800000000", "nickname": "小明", "pci": "SECRET"},
+            "accountSessionToken": "TOKEN",
+            "history": {"cursor": 1}
+        }"#;
+        std::fs::write(m.settings_store.settings_path(), raw).expect("seed");
+        m.refresh_account();
+        assert!(m.logged_in);
+        assert_eq!(m.settings.extra.0["login"]["pci"], "SECRET");
+        assert_eq!(m.settings.extra.0["accountSessionToken"], "TOKEN");
+
+        // 退出后内存 extra 同步清掉，随后保存设置不会把登录态写回。
+        m.logout_account();
+        assert!(!m.logged_in);
+        assert!(m.settings.extra.0.get("login").is_none());
+        assert!(m.settings.extra.0.get("accountSessionToken").is_none());
+        m.persist_settings();
+        let root = m.settings_store.load_raw_json();
+        assert!(root.get("login").is_none());
+        assert!(root.get("accountSessionToken").is_none());
+
+        // 外部重新登录后刷新会把新凭据同步进内存，再保存设置不会覆盖掉。
+        std::fs::write(m.settings_store.settings_path(), raw).expect("seed again");
+        m.refresh_account();
+        assert!(m.logged_in);
+        m.persist_settings();
+        let root = m.settings_store.load_raw_json();
+        assert_eq!(root["login"]["nickname"], "小明");
+        assert_eq!(root["login"]["pci"], "SECRET");
+        assert_eq!(root["accountSessionToken"], "TOKEN");
     }
 
     #[test]

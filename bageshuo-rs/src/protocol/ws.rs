@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn validate_audio_frame_bounds() {
         assert!(validate_audio_frame(&vec![0u8; AUDIO_FRAME_BYTES]).is_ok());
-        assert!(validate_audio_frame(&vec![0u8; 100]).is_ok());
+        assert!(validate_audio_frame(&[0u8; 100]).is_ok());
         assert!(validate_audio_frame(&[]).is_err());
         assert!(validate_audio_frame(&vec![0u8; AUDIO_FRAME_BYTES + 1]).is_err());
     }

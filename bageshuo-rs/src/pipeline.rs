@@ -103,6 +103,7 @@ pub struct DictationOutcome {
 ///
 /// - `stop` 置位表示「松开热键/结束说话」：停止采集并让服务端立即收尾，仍等待最终结果；
 /// - `cancelled` 置位表示硬取消：直接取消会话并返回错误。
+#[allow(clippy::too_many_arguments)]
 pub async fn run_dictation<F>(
     client: &ApiClient,
     ctx: &SignContext,
@@ -165,6 +166,7 @@ where
     Ok(outcome)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_session<F>(
     client: &ApiClient,
     ctx: &SignContext,
@@ -239,16 +241,12 @@ where
                     }
                     Some(ServerEvent::TranscriptFinal { text, .. }) => {
                         outcome.utterances += 1;
-                        outcome.transcript = text.clone();
-                        on_update(PipelineUpdate::Final { text });
-                        if !audio_ended {
-                            audio_ended = true;
-                            finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
-                            on_update(PipelineUpdate::Finalizing);
-                            session.end_utterance().await?;
-                        } else if outcome.generated.is_none() {
-                            break;
-                        }
+                        append_transcript(&mut outcome.transcript, &text);
+                        on_update(PipelineUpdate::Final {
+                            text: outcome.transcript.clone(),
+                        });
+                        // 不在此处结束录音：用户按住热键停顿说多句时仍继续采集；
+                        // 也不提前跳出循环：翻译/润色结果在随后的 generation.completed 返回。
                     }
                     Some(ServerEvent::GenerationCompleted { result_text, .. }) => {
                         outcome.generated = Some(result_text.clone());
@@ -276,6 +274,9 @@ where
             } => {
                 break;
             }
+            // 定期回到循环顶部检查 stop / cancelled / max_duration，
+            // 避免无音频帧或等待服务端事件时无法及时响应松开热键 / Esc。
+            _ = tokio::time::sleep(Duration::from_millis(40)) => {}
         }
     }
 
@@ -300,6 +301,24 @@ fn post_process(text: &str, mode_label: &str, remove_trailing_period: bool) -> S
         return trimmed.trim_end_matches(['.', '。']).trim_end().to_string();
     }
     trimmed.to_string()
+}
+
+/// 把一段转写拼接到整段文本：空白忽略；中英/数字相邻时不加空格，英文/数字相邻补一个空格。
+fn append_transcript(acc: &mut String, piece: &str) {
+    let piece = piece.trim();
+    if piece.is_empty() {
+        return;
+    }
+    if !acc.is_empty() {
+        let prev = acc.chars().last();
+        let next = piece.chars().next();
+        if prev.is_some_and(|c| c.is_ascii_alphanumeric())
+            && next.is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            acc.push(' ');
+        }
+    }
+    acc.push_str(piece);
 }
 
 fn build_history_row(outcome: &DictationOutcome, config: &PipelineConfig) -> HistoryRow {
@@ -354,8 +373,10 @@ mod tests {
             duration_ms: 1234,
             ..Default::default()
         };
-        let mut config = PipelineConfig::default();
-        config.account = "legacy:test".into();
+        let config = PipelineConfig {
+            account: "legacy:test".into(),
+            ..Default::default()
+        };
         let row = build_history_row(&outcome, &config);
         assert_eq!(row.characters, 3);
         assert_eq!(row.mode, "dictate");
@@ -374,5 +395,25 @@ mod tests {
         let row = build_history_row(&outcome, &PipelineConfig::default());
         assert_eq!(row.characters, 4);
         assert!(row.item.contains("只有转写"));
+    }
+
+    #[test]
+    fn append_transcript_joins_multi_sentence() {
+        let mut acc = String::new();
+        append_transcript(&mut acc, "你好。");
+        append_transcript(&mut acc, " 世界 ");
+        assert_eq!(acc, "你好。世界");
+        append_transcript(&mut acc, "");
+        assert_eq!(acc, "你好。世界");
+
+        let mut en = String::new();
+        append_transcript(&mut en, "hello");
+        append_transcript(&mut en, "world");
+        assert_eq!(en, "hello world");
+
+        let mut mixed = String::new();
+        append_transcript(&mut mixed, "hello");
+        append_transcript(&mut mixed, "世界");
+        assert_eq!(mixed, "hello世界");
     }
 }

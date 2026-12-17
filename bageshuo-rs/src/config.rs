@@ -265,7 +265,7 @@ impl SettingsStore {
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
         }
-        std::fs::rename(&tmp, &target).map_err(|e| BsError::Io(e))?;
+        std::fs::rename(&tmp, &target).map_err(BsError::Io)?;
         Ok(())
     }
 }
@@ -285,10 +285,12 @@ mod tests {
 
     #[test]
     fn sanitize_clamps_out_of_range() {
-        let mut s = Settings::default();
-        s.history_retention_days = -5;
-        s.desktop_pet_size = 9999;
-        s.asr_lang.clear();
+        let mut s = Settings {
+            history_retention_days: -5,
+            desktop_pet_size: 9999,
+            asr_lang: String::new(),
+            ..Default::default()
+        };
         s.sanitize();
         assert_eq!(s.history_retention_days, 30);
         assert_eq!(s.desktop_pet_size, 120);

@@ -1,0 +1,198 @@
+//! 实时语音会话（P1/P2）：连接票据给出的 WebSocket，发送控制帧与音频帧，读取事件。
+//!
+//! 协议细节见 [`crate::protocol::ws`]（Observed）。本模块只做传输与会话封装，
+//! 不含业务状态机（见 [`crate::app::AppState`]）。
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use url::Url;
+
+use crate::error::{BsError, Result};
+use crate::protocol::ticket::TicketResponse;
+use crate::protocol::ws::{
+    decode_server_frame, encode_control_frame, validate_audio_frame, ClientControl, ServerEvent,
+    StartPayload,
+};
+
+/// 底层 WS 流类型别名（TLS 或明文）。
+pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// 一条实时会话。
+pub struct RealtimeSession {
+    socket: WsStream,
+    ticket: TicketResponse,
+    utterance_id: String,
+    closed: bool,
+}
+
+impl RealtimeSession {
+    /// 用票据中的 `websocketUrl` 建连。仅接受 `ws://` / `wss://`。
+    pub async fn connect(ticket: TicketResponse) -> Result<Self> {
+        if ticket.ticket.trim().is_empty() {
+            return Err(BsError::Protocol("票据为空，无法建连".into()));
+        }
+        let url = Url::parse(&ticket.websocket_url)
+            .map_err(|e| BsError::Protocol(format!("websocketUrl 非法: {}", e)))?;
+        if !matches!(url.scheme(), "ws" | "wss") {
+            return Err(BsError::Protocol(format!(
+                "websocketUrl 必须是 ws/wss，实际 {}",
+                url.scheme()
+            )));
+        }
+        let (socket, _) = connect_async(ticket.websocket_url.as_str())
+            .await
+            .map_err(|e| BsError::Protocol(format!("WebSocket 连接失败: {}", e)))?;
+        Ok(Self {
+            socket,
+            ticket,
+            utterance_id: uuid::Uuid::new_v4().to_string(),
+            closed: false,
+        })
+    }
+
+    pub fn ticket(&self) -> &TicketResponse {
+        &self.ticket
+    }
+
+    pub fn utterance_id(&self) -> &str {
+        &self.utterance_id
+    }
+
+    /// 发送 `utterance.start`，返回本次请求的 requestId。
+    pub async fn start_utterance(&mut self, payload: StartPayload) -> Result<String> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let control = ClientControl::UtteranceStart {
+            request_id: request_id.clone(),
+            utterance_id: self.utterance_id.clone(),
+            payload,
+        };
+        self.send_text(&control).await?;
+        Ok(request_id)
+    }
+
+    /// 发送一帧 PCM16 单声道 16kHz 音频（二进制消息）。
+    pub async fn send_audio(&mut self, frame: &[u8]) -> Result<()> {
+        validate_audio_frame(frame)?;
+        self.ensure_open()?;
+        self.socket
+            .send(Message::Binary(frame.to_vec()))
+            .await
+            .map_err(|e| BsError::Protocol(format!("音频帧发送失败: {}", e)))
+    }
+
+    /// 发送 `utterance.end`。
+    pub async fn end_utterance(&mut self) -> Result<()> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let control = ClientControl::UtteranceEnd {
+            request_id,
+            utterance_id: self.utterance_id.clone(),
+            payload: serde_json::json!({}),
+        };
+        self.send_text(&control).await
+    }
+
+    /// 发送 `utterance.cancel`。
+    pub async fn cancel_utterance(&mut self) -> Result<()> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let control = ClientControl::UtteranceCancel {
+            request_id,
+            utterance_id: self.utterance_id.clone(),
+        };
+        self.send_text(&control).await
+    }
+
+    /// 应用层心跳：发送 WS ping（协议级保活；服务端心跳语义待联调确认）。
+    pub async fn ping(&mut self) -> Result<()> {
+        self.ensure_open()?;
+        self.socket
+            .send(Message::Ping(Vec::new()))
+            .await
+            .map_err(|e| BsError::Protocol(format!("ping 发送失败: {}", e)))
+    }
+
+    /// 读取下一帧；连接正常关闭返回 `Ok(None)`。
+    pub async fn next_event(&mut self) -> Result<Option<ServerEvent>> {
+        loop {
+            let frame = match self.socket.next().await {
+                Some(Ok(frame)) => frame,
+                Some(Err(e)) => {
+                    self.closed = true;
+                    return Err(BsError::Protocol(format!("WS 接收失败: {}", e)));
+                }
+                None => {
+                    self.closed = true;
+                    return Ok(None);
+                }
+            };
+            match frame {
+                Message::Text(text) => return decode_server_frame(text.as_str()).map(Some),
+                Message::Close(_) => {
+                    self.closed = true;
+                    return Ok(None);
+                }
+                // 音频回执/二进制帧与协议无关，忽略；Ping/Pong 由底层处理
+                Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {
+                    continue
+                }
+            }
+        }
+    }
+
+    /// 正常关闭连接。
+    pub async fn close(mut self) {
+        if !self.closed {
+            let _ = self.socket.close(None).await;
+        }
+    }
+
+    async fn send_text(&mut self, control: &ClientControl) -> Result<()> {
+        self.ensure_open()?;
+        let text = encode_control_frame(control)?;
+        self.socket
+            .send(Message::Text(text))
+            .await
+            .map_err(|e| BsError::Protocol(format!("控制帧发送失败: {}", e)))
+    }
+
+    fn ensure_open(&self) -> Result<()> {
+        if self.closed {
+            return Err(BsError::Protocol("连接已关闭".into()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket(url: &str) -> TicketResponse {
+        TicketResponse {
+            websocket_url: url.to_string(),
+            ticket: "t".into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_ticket() {
+        let t = TicketResponse {
+            websocket_url: "wss://example.com/ws".into(),
+            ..Default::default()
+        };
+        assert!(RealtimeSession::connect(t).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_non_ws_scheme() {
+        let t = ticket("https://example.com/ws");
+        assert!(RealtimeSession::connect(t).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_url() {
+        let t = ticket("not a url");
+        assert!(RealtimeSession::connect(t).await.is_err());
+    }
+}

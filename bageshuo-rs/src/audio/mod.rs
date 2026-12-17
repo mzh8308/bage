@@ -1,5 +1,10 @@
-//! 音频模块：平台无关的采集参数与 48kHz/4ch → 16kHz/mono 重采样实现。
-//! 设备枚举/采集的具体 IO 在 P1/P2 由 `cpal` 接入；此处提供纯逻辑与参数校验。
+//! 音频模块：采集参数、重采样、分帧与 cpal 采集。
+//!
+//! - [`framing`]：纯逻辑（任意采样率线性重采样、5120 字节分帧），可单测；
+//! - [`capture`]：cpal 采集线程，输出协议要求的 PCM16LE 16kHz 单声道帧。
+
+pub mod capture;
+pub mod framing;
 
 use crate::error::{BsError, Result};
 

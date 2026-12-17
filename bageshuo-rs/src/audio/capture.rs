@@ -1,0 +1,252 @@
+//! 麦克风采集（cpal）：设备 → 交错样本 → 单声道 → 16kHz → 5120 字节帧。
+//!
+//! 采集线程独占 `cpal::Stream`（该类型在部分平台非 `Send`），
+//! 通过 [`CaptureMessage`] 把整帧或错误交给上层。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::Sample;
+
+use super::framing::{f32_to_i16, AudioFramer, LinearResampler};
+use crate::error::{BsError, Result};
+use crate::protocol::ws::SAMPLE_RATE_HZ;
+
+/// 采集线程 → 上层消息。
+#[derive(Debug, Clone)]
+pub enum CaptureMessage {
+    /// 采集已启动（设备名 / 采样率 / 声道数）。
+    Started {
+        device: String,
+        sample_rate: u32,
+        channels: u16,
+    },
+    /// 一帧 PCM16LE 单声道 16kHz（≤ 5120 字节）。
+    Frame(Vec<u8>),
+    /// 采集过程中出错（设备拔出、格式不支持等）。
+    Error(String),
+}
+
+/// 采集参数。
+#[derive(Debug, Clone)]
+pub struct CaptureOptions {
+    /// 设备名子串匹配；`None` 用系统默认输入设备。
+    pub device_name: Option<String>,
+    /// 输出采样率（协议固定 16000）。
+    pub target_rate: u32,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            device_name: None,
+            target_rate: SAMPLE_RATE_HZ,
+        }
+    }
+}
+
+/// 采集控制器：`stop()` 停止并回收线程；`Drop` 自动停止。
+#[derive(Debug)]
+pub struct CaptureController {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CaptureController {
+    /// 请求停止采集。
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.handle.is_some() && !self.stop.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for CaptureController {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 在独立线程启动采集。错误通过 [`CaptureMessage::Error`] 回传。
+pub fn spawn(options: CaptureOptions, tx: Sender<CaptureMessage>) -> Result<CaptureController> {
+    if options.target_rate != SAMPLE_RATE_HZ {
+        return Err(BsError::Audio(format!(
+            "协议固定 {}Hz，不支持 {}",
+            SAMPLE_RATE_HZ, options.target_rate
+        )));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let err_tx = tx.clone();
+    let handle = std::thread::Builder::new()
+        .name("bageshuo-capture".into())
+        .spawn(move || {
+            if let Err(err) = run_capture(options, tx, thread_stop) {
+                let _ = err_tx.send(CaptureMessage::Error(err.to_string()));
+            }
+        })
+        .map_err(|e| BsError::Audio(format!("采集线程创建失败: {}", e)))?;
+    Ok(CaptureController {
+        stop,
+        handle: Some(handle),
+    })
+}
+
+fn run_capture(
+    options: CaptureOptions,
+    tx: Sender<CaptureMessage>,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let host = cpal::default_host();
+    let device = match &options.device_name {
+        Some(wanted) => pick_device(&host, wanted)?,
+        None => host
+            .default_input_device()
+            .ok_or_else(|| BsError::Audio("系统没有可用的输入设备".into()))?,
+    };
+    let device_name = device.name().unwrap_or_else(|_| "<unknown>".into());
+    let supported = device
+        .default_input_config()
+        .map_err(|e| BsError::Audio(format!("读取默认输入配置失败: {}", e)))?;
+    let sample_format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.config();
+    let resampler = LinearResampler::new(config.sample_rate.0, options.target_rate)?;
+
+    let _ = tx.send(CaptureMessage::Started {
+        device: device_name,
+        sample_rate: config.sample_rate.0,
+        channels: config.channels,
+    });
+
+    let stream = build_stream(&device, &config, sample_format, resampler, tx.clone())?;
+    stream
+        .play()
+        .map_err(|e| BsError::Audio(format!("启动采集失败: {}", e)))?;
+
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(stream);
+    Ok(())
+}
+
+fn pick_device(host: &cpal::Host, wanted: &str) -> Result<cpal::Device> {
+    let wanted_lower = wanted.to_lowercase();
+    let devices = host
+        .input_devices()
+        .map_err(|e| BsError::Audio(format!("枚举输入设备失败: {}", e)))?;
+    for device in devices {
+        if let Ok(name) = device.name() {
+            if name.to_lowercase().contains(&wanted_lower) {
+                return Ok(device);
+            }
+        }
+    }
+    Err(BsError::Audio(format!(
+        "未找到名称包含「{}」的输入设备",
+        wanted
+    )))
+}
+
+fn build_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    sample_format: cpal::SampleFormat,
+    resampler: LinearResampler,
+    tx: Sender<CaptureMessage>,
+) -> Result<cpal::Stream> {
+    match sample_format {
+        cpal::SampleFormat::F32 => build_typed::<f32>(device, config, resampler, tx),
+        cpal::SampleFormat::I16 => build_typed::<i16>(device, config, resampler, tx),
+        cpal::SampleFormat::U16 => build_typed::<u16>(device, config, resampler, tx),
+        other => Err(BsError::Audio(format!("不支持的采样格式: {:?}", other))),
+    }
+}
+
+fn build_typed<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    resampler: LinearResampler,
+    tx: Sender<CaptureMessage>,
+) -> Result<cpal::Stream>
+where
+    T: cpal::SizedSample,
+    f32: cpal::FromSample<T>,
+{
+    let channels = config.channels as usize;
+    let mut resampler = resampler;
+    let mut framer = AudioFramer::new();
+    let mut scratch: Vec<f32> = Vec::new();
+    let err_tx = tx.clone();
+
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                scratch.clear();
+                scratch.extend(data.iter().map(|s| f32::from_sample(*s)));
+                let mono = LinearResampler::downmix_f32(&scratch, channels);
+                let resampled = resampler.process(&mono);
+                let pcm = f32_to_i16(&resampled);
+                for frame in framer.push(&pcm) {
+                    if tx.send(CaptureMessage::Frame(frame)).is_err() {
+                        return;
+                    }
+                }
+            },
+            move |err| {
+                let _ = err_tx.send(CaptureMessage::Error(format!("音频流错误: {}", err)));
+            },
+            None,
+        )
+        .map_err(|e| BsError::Audio(format!("构建输入流失败: {}", e)))
+}
+
+/// 设备列表（供设置页使用）。
+pub fn list_input_devices() -> Result<Vec<String>> {
+    let host = cpal::default_host();
+    let devices = host
+        .input_devices()
+        .map_err(|e| BsError::Audio(format!("枚举输入设备失败: {}", e)))?;
+    Ok(devices.filter_map(|d| d.name().ok()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_protocol_rate() {
+        let (tx, _rx) = mpsc::channel();
+        let opts = CaptureOptions {
+            device_name: None,
+            target_rate: 44_100,
+        };
+        assert!(spawn(opts, tx).is_err());
+    }
+
+    #[test]
+    fn default_options_use_protocol_rate() {
+        assert_eq!(CaptureOptions::default().target_rate, SAMPLE_RATE_HZ);
+    }
+
+    #[test]
+    fn stop_flag_transitions() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut controller = CaptureController {
+            stop: Arc::clone(&stop),
+            handle: None,
+        };
+        assert!(!controller.is_running());
+        controller.stop();
+        assert!(stop.load(Ordering::SeqCst));
+    }
+}

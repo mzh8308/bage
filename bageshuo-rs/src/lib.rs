@@ -12,12 +12,14 @@
 //! 设计原则：**防御性编程**——生产代码路径不 panic，全部返回 [`error::Result`]；
 //! 所有外部输入（文件、网络、音频帧、配置）都经过校验；凭据永不写入代码或日志。
 
+pub mod api;
 pub mod app;
 pub mod audio;
 pub mod config;
 pub mod error;
 pub mod ipc;
 pub mod protocol;
+pub mod realtime;
 pub mod store;
 
 pub use error::{BsError, Result};

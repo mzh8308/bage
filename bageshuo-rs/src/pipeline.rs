@@ -93,13 +93,17 @@ pub struct DictationOutcome {
     pub duration_ms: i64,
 }
 
-/// 执行一次完整听写。`cancelled` 置位可提前结束（托盘/热键再次触发）。
+/// 执行一次完整听写。
+///
+/// - `stop` 置位表示「松开热键/结束说话」：停止采集并让服务端立即收尾，仍等待最终结果；
+/// - `cancelled` 置位表示硬取消：直接取消会话并返回错误。
 pub async fn run_dictation<F>(
     client: &ApiClient,
     ctx: &SignContext,
     meta: &RequestMeta,
     config: &PipelineConfig,
     history: Option<&HistoryStore>,
+    stop: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     mut on_update: F,
 ) -> Result<DictationOutcome>
@@ -122,6 +126,7 @@ where
         meta,
         config,
         &mut rx,
+        &stop,
         &cancelled,
         &mut on_update,
     )
@@ -159,6 +164,7 @@ async fn run_session<F>(
     meta: &RequestMeta,
     config: &PipelineConfig,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<CaptureMessage>,
+    stop: &Arc<AtomicBool>,
     cancelled: &Arc<AtomicBool>,
     on_update: &mut F,
 ) -> Result<DictationOutcome>
@@ -185,7 +191,9 @@ where
             let _ = session.close().await;
             return Err(BsError::Protocol("听写已取消".into()));
         }
-        if tokio::time::Instant::now() >= max_deadline && !audio_ended {
+        if !audio_ended
+            && (stop.load(Ordering::SeqCst) || tokio::time::Instant::now() >= max_deadline)
+        {
             audio_ended = true;
             finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
             on_update(PipelineUpdate::Finalizing);

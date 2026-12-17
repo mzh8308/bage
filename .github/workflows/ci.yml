@@ -63,25 +63,6 @@ jobs:
       - name: cargo clippy (bageshuo-gpui)
         run: cargo clippy --manifest-path bageshuo-gpui/Cargo.toml --all-targets
 
-  build-windows:
-    name: build (windows)
-    needs: test-windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: bageshuo-rs
-      - name: cargo build release
-        run: cargo build --release --manifest-path bageshuo-rs/Cargo.toml
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bageshuo-rs-windows
-          path: bageshuo-rs/target/release/bageshuo-rs.exe
-          if-no-files-found: error
-          retention-days: 7
-
   build-gpui-windows:
     name: build gpui (windows)
     needs: test-gpui-windows

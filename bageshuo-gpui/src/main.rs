@@ -4,29 +4,211 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod assets;
+mod overlay;
+mod runtime;
 mod state;
 mod theme;
 mod views;
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use assets::Assets;
+use bageshuo_rs::hotkey::HotkeyAction;
+use bageshuo_rs::pipeline::PipelineUpdate;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgba, size, App, Application, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent,
-    Render, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    Render, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
-use state::{AppModel, Page};
+use overlay::{OverlayState, OverlayView};
+use runtime::{Runtime, UiEvent};
+use state::{AppModel, Page, Recorder};
 
 pub struct Root {
     pub model: AppModel,
     pub focus: FocusHandle,
+    runtime: Runtime,
+    overlay: Option<WindowHandle<OverlayView>>,
+    overlay_state: Arc<Mutex<OverlayState>>,
+    overlay_gen: u64,
 }
 
 impl Root {
     fn new(cx: &mut Context<Self>) -> Self {
-        Self {
-            model: AppModel::load(),
-            focus: cx.focus_handle(),
+        let mut model = AppModel::load();
+        let runtime = Runtime::start(model.settings_store.clone(), &model.settings);
+        if let Some(err) = &runtime.hotkey_error {
+            model.toast(err.clone());
         }
+
+        // 轮询后台事件（热键 / 听写链路），在主线程更新状态。
+        let events = runtime.events.clone();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+            let batch: Vec<UiEvent> = {
+                let mut out = Vec::new();
+                if let Ok(rx) = events.lock() {
+                    while let Ok(ev) = rx.try_recv() {
+                        out.push(ev);
+                    }
+                }
+                out
+            };
+            if batch.is_empty() {
+                continue;
+            }
+            let updated = this.update(cx, |root, cx| {
+                for event in batch {
+                    root.on_runtime_event(event, cx);
+                }
+            });
+            if updated.is_err() {
+                break;
+            }
+        })
+        .detach();
+
+        Self {
+            model,
+            focus: cx.focus_handle(),
+            runtime,
+            overlay: None,
+            overlay_state: Arc::new(Mutex::new(OverlayState::default())),
+            overlay_gen: 0,
+        }
+    }
+
+    fn on_runtime_event(&mut self, event: UiEvent, cx: &mut Context<Self>) {
+        match event {
+            UiEvent::Started { action } => {
+                let label = match action {
+                    HotkeyAction::Polish => "口述",
+                    HotkeyAction::Translate => "翻译",
+                    HotkeyAction::Ask => "问答",
+                };
+                self.model.recorder = Recorder {
+                    active: true,
+                    started_at: Some(std::time::Instant::now()),
+                    phase: "正在连接…".to_string(),
+                    ..Default::default()
+                };
+                if let Ok(mut state) = self.overlay_state.lock() {
+                    state.recorder = self.model.recorder.clone();
+                    state.action_label = label.to_string();
+                }
+                self.show_overlay(cx);
+                self.refresh_overlay(cx);
+                cx.notify();
+            }
+            UiEvent::Update(update) => {
+                match update {
+                    PipelineUpdate::Capturing { .. } => {
+                        self.model.recorder.phase = "正在聆听…".to_string();
+                    }
+                    PipelineUpdate::Connected => {}
+                    PipelineUpdate::Started { .. } => {
+                        self.model.recorder.phase = "正在聆听…".to_string();
+                    }
+                    PipelineUpdate::Partial { text } => {
+                        self.model.recorder.phase = "正在聆听…".to_string();
+                        self.model.recorder.partial = text;
+                    }
+                    PipelineUpdate::Final { text } => {
+                        self.model.recorder.phase = "正在整理…".to_string();
+                        self.model.recorder.final_text = text;
+                    }
+                    PipelineUpdate::Generated { text } => {
+                        self.model.recorder.final_text = text;
+                    }
+                    PipelineUpdate::Finalizing => {
+                        self.model.recorder.phase = "正在生成结果…".to_string();
+                    }
+                    PipelineUpdate::Pasted => {
+                        self.model.recorder.phase = "已粘贴".to_string();
+                    }
+                    PipelineUpdate::HistorySaved { .. } => {}
+                }
+                self.refresh_overlay(cx);
+                cx.notify();
+            }
+            UiEvent::Finished { output, error } => {
+                self.model.recorder.active = false;
+                match (output, error) {
+                    (_, Some(err)) => {
+                        self.model.recorder.error = Some(err.clone());
+                        self.model.toast(format!("听写失败：{err}"));
+                    }
+                    (Some(text), None) => {
+                        if text.trim().is_empty() {
+                            self.model.toast("没有识别到内容");
+                        } else {
+                            self.model.recorder.final_text = text.clone();
+                            self.model.recorder.phase = "已粘贴".to_string();
+                            self.model
+                                .toast(format!("已输出：{}", preview_text(&text, 24)));
+                        }
+                        self.model.reload_history();
+                    }
+                    (None, None) => {}
+                }
+                self.refresh_overlay(cx);
+                self.schedule_overlay_close(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn show_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let state = self.overlay_state.clone();
+        let bounds = Bounds::centered(None, size(px(440.), px(104.)), cx);
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                focus: false,
+                show: true,
+                kind: WindowKind::PopUp,
+                is_resizable: false,
+                is_movable: true,
+                is_minimizable: false,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|_| OverlayView::new(state)),
+        );
+        if let Ok(handle) = opened {
+            self.overlay = Some(handle);
+            self.overlay_gen = self.overlay_gen.wrapping_add(1);
+        }
+    }
+
+    fn refresh_overlay(&self, cx: &mut Context<Self>) {
+        if let Some(handle) = &self.overlay {
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+
+    fn schedule_overlay_close(&mut self, cx: &mut Context<Self>) {
+        let generation = self.overlay_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1600))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.overlay_gen == generation {
+                    if let Some(handle) = root.overlay.take() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// 搜索框 / 词条输入框的键盘输入（根元素持有焦点，点击输入框时聚焦到根）。
@@ -34,6 +216,9 @@ impl Root {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         if key == "escape" {
+            if self.model.recorder.active {
+                self.runtime.cancel_active();
+            }
             self.model.search_active = false;
             self.model.word_input = None;
         } else if key == "backspace" {
@@ -139,6 +324,17 @@ impl Render for Root {
             .size_full()
             .bg(theme::canvas())
             .child(overlay)
+    }
+}
+
+fn preview_text(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim().replace('\n', " ");
+    if trimmed.chars().count() <= max_chars {
+        trimmed
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push('…');
+        out
     }
 }
 

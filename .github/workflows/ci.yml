@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: rustfmt (bageshuo-rs)
+        run: cargo fmt --all --manifest-path bageshuo-rs/Cargo.toml -- --check
+      - name: rustfmt (bageshuo-native)
+        run: cargo fmt --all --manifest-path bageshuo-native/Cargo.toml -- --check
+
+  test-windows:
+    name: test (windows)
+    needs: fmt
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bageshuo-rs
+      - name: cargo test
+        run: cargo test --manifest-path bageshuo-rs/Cargo.toml --all-targets
+      - name: cargo clippy
+        run: cargo clippy --manifest-path bageshuo-rs/Cargo.toml --all-targets
+
+  build-windows:
+    name: build (windows)
+    needs: test-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bageshuo-rs
+      - name: cargo build release
+        run: cargo build --release --manifest-path bageshuo-rs/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bageshuo-rs-windows
+          path: bageshuo-rs/target/release/bageshuo-rs.exe
+          if-no-files-found: error
+          retention-days: 7

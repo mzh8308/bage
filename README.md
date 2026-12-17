@@ -5,6 +5,11 @@
 
 > 安全声明：仓库**不含任何真实密钥、Token、账号凭据**。凭据字段（`accountSessionToken`、
 > `login.pci/pc` 等）在调研资料中已脱敏；运行时从本机用户配置读取，不入仓库、不落日志。
+>
+> 原版前端构建产物（`reference/original-app/frontend/`、`bageshuo-native/www/`）内含第三方
+> 签名凭据，已**移出仓库并从历史清除**，仅在本地保留用于比对；因此 `bageshuo-native`
+> 无法在干净检出上构建。实时语音签名所需的 secret 由运行时环境变量 `BAGESHUO_SECRET`
+> 注入（`BAGESHUO_KEY_ID` 可选，默认 `typeless_pc_main`）。
 
 ## 目录结构
 
@@ -28,7 +33,6 @@ bageshuo-rewrite/
 ├── reference/
 │   ├── original-app/            # 原版调研资料（未含安装器）
 │   │   ├── docs/                # 01-调研报告 / 02-重构蓝图 / 03-证据 / 04-交接清单
-│   │   ├── frontend/            # 原版 React/Vite 构建产物（JS/CSS）
 │   │   ├── assets/              # 原版 UI 图片素材
 │   │   └── data-shape/          # SQLite schema + 脱敏 settings 形状
 │   └── screenshots/             # 原版各页面截图（复刻校准基准）
@@ -49,23 +53,32 @@ bageshuo-rewrite/
 
 已定决策（顾客确认）：
 - 登录方案：**系统浏览器回环 OAuth**（`dict.youdao.com` 登录 → 本地回环回调拿 token），主程序纯 GPUI 无 WebView。
-- 联调账号：客户可提供，用于抓包校准 HMAC 签名后跑通真实转写。
+- 联调账号：客户可提供；协议细节已由 1.3.2 前端产物静态还原（**无需抓包**），凭据到位后直接跑端到端。
 
 ## 构建与复现
+
+> 编译与测试统一在 GitHub Actions 上执行（`.github/workflows/ci.yml`）：
+> `fmt`（ubuntu，仅格式检查）→ `test`（windows，`cargo test` + `clippy`）→ `build`（windows，release + 构件上传）。
 
 ### bageshuo-rs
 ```bash
 cd bageshuo-rs
-cargo test                 # 41 项测试
+cargo test                 # 单元 + 集成测试
 cargo build --release
 bash packaging/build-deb.sh        # Linux
 bash packaging/build-windows.sh    # 需 mingw-w64 + x86_64-pc-windows-gnu
 ```
 
+实时转写端到端联调（默认忽略，需自有凭据）：
+```bash
+BAGESHUO_SECRET=<签名 secret> BAGESHUO_TOKEN=<账号 token> \
+  cargo test --test e2e_realtime -- --ignored --nocapture
+```
+
 ### bageshuo-native
 ```bash
 cd bageshuo-native
-cargo build --release
+cargo build --release            # 需本地存在 www/（已移出仓库）
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
@@ -82,5 +95,7 @@ cargo run -p hello -- --snap out.png --scale 1
 
 - `target/` 编译产物：体积数 GB，已由 `.gitignore` 排除，`cargo build` 可重新生成。
 - 原版安装器 `bageshuo.exe`（约 42 MB）：第三方二进制，未入库；调研所需的
-  `docs/`、`frontend/`、`assets/`、`data-shape/` 均已保留在 `reference/original-app/`。
+  `docs/`、`assets/`、`data-shape/` 均已保留在 `reference/original-app/`。
+- `reference/original-app/frontend/` 与 `bageshuo-native/www/`：原版前端构建产物，
+  因内含第三方签名凭据已移出仓库并从历史清除，仅本地保留。
 - 过程性中间截图（`rune-history-replica-v2..v7.png`）与重复打包 zip 未归档。

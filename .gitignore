@@ -17,3 +17,10 @@ Thumbs.db
 # 日志与临时文件
 *.log
 *.tmp
+
+# 原版前端产物：内含第三方签名凭据，仅本地保留，不入库
+reference/original-app/frontend/
+bageshuo-native/www/
+
+# 原版安装包/解包产物（第三方二进制，不入库）
+original-pkg/

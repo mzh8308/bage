@@ -30,7 +30,11 @@ fn main() -> iced::Result {
         Ok(cfg) => format!(
             "配置已加载 · 记录保留 {} 天 · 自动粘贴 {}",
             cfg.settings.history_retention_days,
-            if cfg.settings.auto_paste { "开" } else { "关" }
+            if cfg.settings.auto_paste {
+                "开"
+            } else {
+                "关"
+            }
         ),
         Err(e) => format!("配置降级为默认（{}）", e),
     };
@@ -113,7 +117,10 @@ fn view(state: &App) -> Element<'_, Message> {
         header,
         text(format!("状态：{}", state.status)),
         text(format!("当前阶段：{:?}", state.state.phase)),
-        text(format!("IPC 规格清单：{} 个命令（P3 逐项覆盖）", state.command_count)),
+        text(format!(
+            "IPC 规格清单：{} 个命令（P3 逐项覆盖）",
+            state.command_count
+        )),
         mode_row,
         text("说明：协议模块 ticket/ws 已就绪；真实转写需自有合法凭据与抓包还原。").size(12),
     ]

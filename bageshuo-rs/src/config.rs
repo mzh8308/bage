@@ -163,14 +163,18 @@ impl SettingsStore {
     /// 使用跨平台默认数据目录（`dirs::config_dir()/com.bageshuo`）。
     /// Windows 上等价于 `%APPDATA%\com.bageshuo`，与原程序一致。
     pub fn with_default_dir() -> Result<Self> {
-        let base = dirs::config_dir()
-            .ok_or_else(|| BsError::Config("无法确定系统配置目录".into()))?;
-        Ok(Self { data_dir: base.join(APP_DIR_NAME) })
+        let base =
+            dirs::config_dir().ok_or_else(|| BsError::Config("无法确定系统配置目录".into()))?;
+        Ok(Self {
+            data_dir: base.join(APP_DIR_NAME),
+        })
     }
 
     /// 使用显式目录（测试 / 自定义迁移路径）。
     pub fn with_dir(data_dir: impl Into<PathBuf>) -> Self {
-        Self { data_dir: data_dir.into() }
+        Self {
+            data_dir: data_dir.into(),
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -193,9 +197,8 @@ impl SettingsStore {
                 if text.trim().is_empty() {
                     return Ok(SettingsV2::default().sanitized());
                 }
-                let parsed: SettingsV2 = serde_json::from_str(&text).map_err(|e| {
-                    BsError::Config(format!("解析 {} 失败: {}", path.display(), e))
-                })?;
+                let parsed: SettingsV2 = serde_json::from_str(&text)
+                    .map_err(|e| BsError::Config(format!("解析 {} 失败: {}", path.display(), e)))?;
                 Ok(parsed.sanitized())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -220,9 +223,7 @@ impl SettingsStore {
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
         }
-        std::fs::rename(&tmp, &target).map_err(|e| {
-            BsError::Io(e)
-        })?;
+        std::fs::rename(&tmp, &target).map_err(|e| BsError::Io(e))?;
         Ok(())
     }
 }

@@ -48,10 +48,7 @@ impl HistoryStore {
     /// 以只读模式打开（迁移期校验用，绝不写老用户数据）。
     pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let conn = Connection::open_with_flags(
-            &path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
+        let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Self { conn, path })
     }
 
@@ -129,7 +126,9 @@ impl HistoryStore {
 
     /// 统计条数。
     pub fn count(&self) -> Result<i64> {
-        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))?;
+        let n: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))?;
         Ok(n)
     }
 
@@ -143,8 +142,15 @@ impl HistoryStore {
              (account, id, sort_time, mode, characters, duration_ms, utterance_id, audio_file, item)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
-                row.account, row.id, row.sort_time, row.mode, row.characters,
-                row.duration_ms, row.utterance_id, row.audio_file, row.item
+                row.account,
+                row.id,
+                row.sort_time,
+                row.mode,
+                row.characters,
+                row.duration_ms,
+                row.utterance_id,
+                row.audio_file,
+                row.item
             ],
         )?;
         Ok(())
@@ -215,7 +221,8 @@ mod tests {
             row.sort_time = i;
             s.upsert_history(&row).expect("upsert");
         }
-        s.upsert_history(&demo_history_row("other-account")).expect("upsert other");
+        s.upsert_history(&demo_history_row("other-account"))
+            .expect("upsert other");
         let rows = s.list_history(account, 10, 0).expect("list");
         assert_eq!(rows.len(), 3, "按 account 过滤且只返回本账号");
         assert!(rows[0].sort_time >= rows[1].sort_time, "按时间降序");
@@ -264,7 +271,10 @@ mod tests {
             s.upsert_history(&demo_history_row("acct")).expect("upsert");
         }
         let s = HistoryStore::open(&p).expect("reopen");
-        let bak = s.backup_before_write().expect("backup").expect("some backup");
+        let bak = s
+            .backup_before_write()
+            .expect("backup")
+            .expect("some backup");
         assert!(bak.exists());
     }
 }

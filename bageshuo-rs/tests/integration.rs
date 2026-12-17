@@ -2,7 +2,7 @@
 
 use bageshuo_rs::app::{AppState, DictationPhase, Mode};
 use bageshuo_rs::config::{SettingsStore, SettingsV2};
-use bageshuo_rs::protocol::ticket::SigningContext;
+use bageshuo_rs::protocol::ticket::{RequestMeta, SignContext, TicketRequest};
 use bageshuo_rs::protocol::ws::{decode_server_frame, ServerEvent};
 use bageshuo_rs::store::{demo_history_row, HistoryStore};
 
@@ -28,11 +28,24 @@ fn end_to_end_skeleton_flow() {
     assert_eq!(list.len(), 1);
 
     // 3) 协议：签名 + 事件解析
-    let signing = SigningContext::new("typeless_pc_main", b"self-owned-test-key").expect("signing");
-    let sig = signing.sign_hex("POST", "/api/v1/realtime/tickets", b"{}").expect("sign");
-    assert_eq!(sig.len(), 64);
-    let event = decode_server_frame(r#"{"event":"final","text":"测试通过"}"#).expect("decode");
-    assert_eq!(event, ServerEvent::Final { text: "测试通过".into() });
+    let ctx = SignContext::new("typeless_pc_main", "self-owned-test-key").expect("signing");
+    let request =
+        TicketRequest::build(&ctx, &RequestMeta::pc_default(), 1_700_000_000_000).expect("ticket");
+    assert_eq!(
+        request.params.get("sign").map(|s| s.len()),
+        Some(32),
+        "MD5 hex 应为 32 字符"
+    );
+    let event =
+        decode_server_frame(r#"{"type":"transcript.final","payload":{"rawText":"测试通过"}}"#)
+            .expect("decode");
+    assert_eq!(
+        event,
+        ServerEvent::TranscriptFinal {
+            text: "测试通过".into(),
+            payload: serde_json::json!({ "rawText": "测试通过" })
+        }
+    );
 
     // 4) 状态机：完整阶段迁移
     let mut app = AppState::new();
@@ -46,7 +59,12 @@ fn end_to_end_skeleton_flow() {
         DictationPhase::Pasting,
         DictationPhase::Done,
     ] {
-        assert!(app.advance(phase), "应能从 {:?} 迁移到 {:?}", app.phase, phase);
+        assert!(
+            app.advance(phase),
+            "应能从 {:?} 迁移到 {:?}",
+            app.phase,
+            phase
+        );
     }
 }
 

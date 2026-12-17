@@ -98,11 +98,18 @@ CREATE TABLE cloud_history_state(
 | 更新 | `https://codown.youdao.com/bageshuo/latest-windows.json`、`https://desktop-gray-manager.youdao.com/app/update` |
 | 监控/埋点 | `https://dict.youdao.com/monitor/api-monitor`、`https://guard.youdao.com/`（Sentry DSN） |
 
-### 签名（待还原项，当前 Inferred）
+### 签名（Observed，2026-12-17 由 1.3.2 前端产物还原）
 
-- 二进制含 `get_realtime_ticket_signing_context`、`VITE_TYPLESS_SERVER_KEY_ID`、`VITE_TYPLESS_SERVER_SECRET_KEY` 与 `hmac`/`sha2` crate。
-- **Inferred**：ticket 请求使用 HMAC-SHA256 签名（Key = 服务端分配的 secret，KeyId = `typeless_pc_main`），需从反汇编还原规范化串（canonical string）、时间戳/nonce 字段、HTTP 头名。
-- **重要**：密钥值不写入本仓库、不写入你重构后的可执行文件；新客户端应使用自有合法凭据或从用户配置读取。
+- 二进制含 `get_realtime_ticket_signing_context`、`VITE_TYPLESS_SERVER_KEY_ID`、`VITE_TYPLESS_SERVER_SECRET_KEY` 与 `hmac`/`sha2` crate（后者用于其它场景）。
+- **Observed**：签名不是 HMAC，而是 **MD5**。前端函数 `Yp(o, r)`：
+  1. 删除参数中的空字符串值；
+  2. 键名 `Object.keys().sort()` 字典序；
+  3. 追加键名 `key`，值为 secret；
+  4. 拼成 `k=v&k=v&...&key=<secret>`，取 MD5 小写 hex 作为 `sign`；
+  5. `pointParam` = 排序后的键名（含 `key`）逗号串。
+- 参与签名的字段：`product`、`appVersion`、`client`、`mid`、`vendor`、`screen`、`model`、`imei`、`network`、`keyfrom`、`keyid`、`mysticTime`（毫秒时间戳）、`yduuid`、`abtest`。
+- 字段名 `keyid` / `mysticTime` / `sign` / `pointParams` 亦出现在 `bageshuo.exe` 字符串表。
+- **重要**：签名 secret 原版编在前端产物里（该产物含凭据，已移出仓库、仅本地保留）；重构版改为运行时从 `BAGESHUO_SECRET` 注入，不回退默认值。
 
 ---
 
@@ -212,8 +219,9 @@ chrono = { version = "0.4", features = ["serde"] }
 
 | 项 | 状态 | 下一步 |
 |---|---|---|
-| ticket 签名规范化串、头名 | Inferred | 反汇编 `get_realtime_ticket_signing_context`；或在旧版上用抓包对照（需合法授权与自有账号） |
-| WS 帧是否为二进制 protobuf/JSON | Assumed（JSON 推断，日志为 JSON 事件） | 抓一次本地 16521 调试端口流量确认 |
+| ticket 签名规范化串、字段名 | **Observed**（MD5 + 字典序 `k=v` + `&key=`；字段 `keyid/mysticTime/sign/pointParam`） | 已实现于 `bageshuo-rs/src/protocol/ticket.rs`，待端到端联调 |
+| WS 帧格式 | **Observed**（控制帧文本 JSON `{v:1,type,requestId,utteranceId,payload}`；音频为二进制 PCM16 帧；事件 `{type,payload}`） | 已实现于 `bageshuo-rs/src/protocol/ws.rs`，待端到端联调 |
+| 票据请求体形状 | Inferred | 前端走 IPC，组包在 Rust 侧；联调时对照服务端校验 |
 | 自动粘贴精确按键序列 | Inferred（日志 `keyDownSent=2,keyUpSent=2,pasteShortcut=ctrl_v`） | 实测对照 |
 | 更新 minisign 公钥逻辑 | Observed 存在 minisign 6 次 | 若不保留自动更新可先跳过 |
 | 登录复用 cookie 的格式 | Assumed | 从 WebView2 `Default/Cookies` 研究（仅本机、自有账号） |

@@ -1,88 +1,393 @@
-//! `wss://dict-typeless.youdao.com/ws/v1/realtime` 帧编解码骨架（Assumed: JSON）。
+//! `wss://dict-typeless.youdao.com/ws/v1/realtime` 帧编解码（**Observed**）。
 //!
-//! 阶段机（Observed 阶段名，来自蓝图 §5）：
-//! `partial` → `final` → `utterance-end-sent` → `generation-completed`。
-//! 本模块用 [`ServerEvent`] 表达这些阶段，用 [`ClientFrame`] 表达上行音频/控制。
-//! 帧格式标注为 Assumed，拿到 16521 调试端口抓包后只需调整 serde 映射。
+//! 证据来源：`reference/original-app/frontend/assets_index-Cpn7q-wO.js`（1.3.2 产物）：
+//!
+//! - 协议版本常量 `At = 1`，控制帧带 `v` 字段。
+//! - 控制帧形状：`{v, type, requestId, utteranceId, payload}`，
+//!   `type` 取值 `utterance.start` / `utterance.end` / `utterance.cancel`。
+//! - 音频：`socket.binaryType = "arraybuffer"`，PCM 帧以 **二进制** 消息发送；
+//!   采样率 16000、单声道、PCM16、帧长 160ms = 5120 字节。
+//! - 下行事件形状：`{type, payload, eventId, timestamp}`；
+//!   事件类型见 [`ServerEvent`]，终态为 `transcript.final` / `generation.completed` /
+//!   `audio.stored` / `utterance.completed`。
+//! - 关闭码：4001 空闲超时、4002 被新连接替换、4003 连接租约丢失。
+
+use serde_json::{json, Value};
 
 use crate::error::{BsError, Result};
 
-/// 上行客户端帧：音频数据或控制消息（结构可随抓包调整）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ClientFrame {
-    /// 建立会话，携带票据与配置
-    Start {
-        ticket: String,
-        #[serde(default)]
-        asr_lang: String,
-    },
-    /// PCM16 单声道 16kHz 音频帧（base64 编码，1280 字节/帧 @160ms）
-    Audio {
-        #[serde(default)]
-        data: String,
-    },
-    /// 结束本轮说话
-    EndUtterance,
+/// 协议版本（Observed：`At = 1`）。
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// 音频采样率（Observed：`Nc = 16000`）。
+pub const SAMPLE_RATE_HZ: u32 = 16_000;
+
+/// 声道数（Observed）。
+pub const CHANNELS: u8 = 1;
+
+/// 推荐帧时长（Observed：`Lc = 160` 毫秒）。
+pub const FRAME_DURATION_MS: u32 = 160;
+
+/// 单帧字节数：16000 Hz × 2 字节 × 0.16 s = 5120。
+pub const AUDIO_FRAME_BYTES: usize = 5_120;
+
+/// 音频编码标识（Observed）。
+pub const AUDIO_ENCODING: &str = "PCM_S16LE";
+
+/// WS 关闭码（Observed）。
+pub const CLOSE_IDLE_TIMEOUT: u16 = 4001;
+pub const CLOSE_REPLACED_BY_NEW_CONNECTION: u16 = 4002;
+pub const CLOSE_CONNECTION_LEASE_LOST: u16 = 4003;
+
+/// 下发到服务端的操作类型（Observed：`this.operation = mode === "translate" ? "TRANSLATE" : "POLISH"`）。
+///
+/// 听写与划词提问都走 `POLISH`，只有翻译模式用 `TRANSLATE`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Operation {
+    Polish,
+    Translate,
 }
 
-/// 服务端下行事件。`event` 字段用 snake_case，覆盖实测阶段名。
-#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
+/// `utterance.start` 的 payload（Observed：`buildStartPayload`）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPayload {
+    pub operation: Operation,
+    #[serde(default = "default_source_language")]
+    pub source_language: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target_language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub selected_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scene: Option<Scene>,
+    pub audio: AudioFormat,
+}
+
+fn default_source_language() -> String {
+    "AUTO".to_string()
+}
+
+/// 采集场景（Observed：`scene.appName/bundleId/windowType`）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scene {
+    pub app_name: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bundle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub window_type: Option<String>,
+}
+
+/// 音频参数（Observed：`audio: {encoding, sampleRateHz, channels}`）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioFormat {
+    pub encoding: String,
+    pub sample_rate_hz: u32,
+    pub channels: u8,
+}
+
+impl Default for AudioFormat {
+    fn default() -> Self {
+        Self {
+            encoding: AUDIO_ENCODING.to_string(),
+            sample_rate_hz: SAMPLE_RATE_HZ,
+            channels: CHANNELS,
+        }
+    }
+}
+
+impl StartPayload {
+    /// 构造一个使用默认音频参数的 payload。`target_language` 仅在翻译模式下必填。
+    pub fn new(operation: Operation, target_language: Option<String>) -> Result<Self> {
+        let target = target_language
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        match operation {
+            Operation::Translate if target.is_none() => {
+                return Err(BsError::Protocol("翻译模式必须指定目标语言".into()))
+            }
+            Operation::Translate if target.as_deref().unwrap_or_default().len() > 64 => {
+                return Err(BsError::Protocol("目标语言长度超过 64".into()))
+            }
+            _ => {}
+        }
+        Ok(Self {
+            operation,
+            source_language: default_source_language(),
+            target_language: if operation == Operation::Translate {
+                target
+            } else {
+                None
+            },
+            selected_text: None,
+            scene: None,
+            audio: AudioFormat::default(),
+        })
+    }
+}
+
+/// 上行控制帧（Observed 形状）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientControl {
+    /// `type = "utterance.start"`
+    UtteranceStart {
+        request_id: String,
+        utterance_id: String,
+        payload: StartPayload,
+    },
+    /// `type = "utterance.end"`
+    UtteranceEnd {
+        request_id: String,
+        utterance_id: String,
+        payload: Value,
+    },
+    /// `type = "utterance.cancel"`
+    UtteranceCancel {
+        request_id: String,
+        utterance_id: String,
+    },
+}
+
+impl ClientControl {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::UtteranceStart { .. } => "utterance.start",
+            Self::UtteranceEnd { .. } => "utterance.end",
+            Self::UtteranceCancel { .. } => "utterance.cancel",
+        }
+    }
+
+    fn ids(&self) -> (&str, &str) {
+        match self {
+            Self::UtteranceStart {
+                request_id,
+                utterance_id,
+                ..
+            }
+            | Self::UtteranceEnd {
+                request_id,
+                utterance_id,
+                ..
+            }
+            | Self::UtteranceCancel {
+                request_id,
+                utterance_id,
+            } => (request_id, utterance_id),
+        }
+    }
+
+    fn payload(&self) -> Result<Value> {
+        match self {
+            Self::UtteranceStart { payload, .. } => serde_json::to_value(payload)
+                .map_err(|e| BsError::Protocol(format!("start payload 序列化失败: {}", e))),
+            Self::UtteranceEnd { payload, .. } => Ok(payload.clone()),
+            Self::UtteranceCancel { .. } => Ok(json!({})),
+        }
+    }
+}
+
+/// 编码控制帧为文本 JSON：`{v, type, requestId, utteranceId, payload}`。
+pub fn encode_control_frame(control: &ClientControl) -> Result<String> {
+    let (request_id, utterance_id) = control.ids();
+    if request_id.trim().is_empty() || utterance_id.trim().is_empty() {
+        return Err(BsError::Protocol("requestId/utteranceId 不能为空".into()));
+    }
+    let frame = json!({
+        "v": PROTOCOL_VERSION,
+        "type": control.kind(),
+        "requestId": request_id,
+        "utteranceId": utterance_id,
+        "payload": control.payload()?,
+    });
+    serde_json::to_string(&frame).map_err(|e| BsError::Protocol(format!("控制帧序列化失败: {}", e)))
+}
+
+/// 校验单个音频帧长度：不足一帧允许（尾帧），但不能超过一帧。
+pub fn validate_audio_frame(frame: &[u8]) -> Result<()> {
+    if frame.is_empty() {
+        return Err(BsError::Protocol("音频帧为空".into()));
+    }
+    if frame.len() > AUDIO_FRAME_BYTES {
+        return Err(BsError::Protocol(format!(
+            "音频帧超长：{} > {}",
+            frame.len(),
+            AUDIO_FRAME_BYTES
+        )));
+    }
+    Ok(())
+}
+
+/// 按 5120 字节切分 PCM16 单声道 16kHz 数据；尾帧允许短于整帧。
+///
+/// 音频帧直接以二进制消息发送，不做 base64 编码（Observed）。
+pub fn split_audio_frames(pcm: &[u8]) -> Vec<&[u8]> {
+    if pcm.is_empty() {
+        return Vec::new();
+    }
+    pcm.chunks(AUDIO_FRAME_BYTES).collect()
+}
+
+/// 下行事件（Observed：`type` + `payload`）。
+#[derive(Debug, Clone, PartialEq)]
 pub enum ServerEvent {
-    /// 会话已就绪
-    Started { #[serde(default)] session_id: String },
-    /// 中间转写结果
-    Partial { #[serde(default)] text: String },
-    /// 最终转写结果
-    Final { #[serde(default)] text: String },
-    /// 一轮说话结束
-    UtteranceEndSent,
-    /// 生成完成（润色/翻译结果）
-    GenerationCompleted { #[serde(default)] text: String },
-    /// 错误
-    Error { #[serde(default)] message: String },
-    /// 未知事件：容错，不因新阶段导致解析失败
-    #[serde(other)]
-    Unknown,
+    /// `utterance.created/ready/state/resumed/finalizing/...` 等会话类事件
+    Utterance { kind: String, payload: Value },
+    /// `transcript.partial`：`payload.revision` + `payload.fullText`
+    TranscriptPartial {
+        revision: i64,
+        full_text: String,
+        payload: Value,
+    },
+    /// `transcript.final`：`payload.fullText` 或 `payload.rawText`
+    TranscriptFinal { text: String, payload: Value },
+    /// `generation.started`
+    GenerationStarted {
+        operation: Option<String>,
+        payload: Value,
+    },
+    /// `generation.completed`：`payload.resultText/generationId/operation/billedChars`
+    GenerationCompleted {
+        result_text: String,
+        generation_id: String,
+        operation: String,
+        billed_chars: i64,
+        payload: Value,
+    },
+    /// `generation.failed`
+    GenerationFailed { code: String, payload: Value },
+    /// `audio.stored`
+    AudioStored { payload: Value },
+    /// `error`
+    Error {
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+    /// 未识别事件：保留原始类型名，不中断连接。
+    Unknown { kind: String },
 }
 
-/// 将文本帧解析为服务端事件。非法 JSON 返回错误，不 panic。
+impl ServerEvent {
+    /// 终态事件（Observed：`transcript.final` / `generation.completed` /
+    /// `audio.stored` / `utterance.completed`）。
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::TranscriptFinal { .. }
+                | Self::GenerationCompleted { .. }
+                | Self::AudioStored { .. }
+        ) || matches!(self, Self::Utterance { kind, .. } if kind.as_str() == "utterance.completed")
+    }
+
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Utterance { kind, .. } => kind,
+            Self::TranscriptPartial { .. } => "transcript.partial",
+            Self::TranscriptFinal { .. } => "transcript.final",
+            Self::GenerationStarted { .. } => "generation.started",
+            Self::GenerationCompleted { .. } => "generation.completed",
+            Self::GenerationFailed { .. } => "generation.failed",
+            Self::AudioStored { .. } => "audio.stored",
+            Self::Error { .. } => "error",
+            Self::Unknown { kind } => kind,
+        }
+    }
+}
+
+fn require_str(payload: &Value, key: &str) -> Option<String> {
+    payload.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// 解析下行帧。空帧与非法 JSON 返回错误；未知 `type` 归入 [`ServerEvent::Unknown`]。
 pub fn decode_server_frame(text: &str) -> Result<ServerEvent> {
     if text.trim().is_empty() {
         return Err(BsError::Protocol("空 WS 帧".into()));
     }
-    serde_json::from_str(text).map_err(|e| BsError::Protocol(format!("WS 帧解析失败: {}", e)))
-}
+    let frame: Value = serde_json::from_str(text)
+        .map_err(|e| BsError::Protocol(format!("WS 帧解析失败: {}", e)))?;
+    let kind = frame
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BsError::Protocol("WS 帧缺少 type".into()))?
+        .to_string();
+    let payload = frame.get("payload").cloned().unwrap_or(Value::Null);
 
-/// 将客户端帧编码为发送文本。
-pub fn encode_client_frame(frame: &ClientFrame) -> Result<String> {
-    serde_json::to_string(frame).map_err(|e| BsError::Protocol(format!("WS 帧编码失败: {}", e)))
-}
-
-/// 校验音频帧大小：16kHz 单声道 PCM16，160ms = 2560 样本 = 5120 字节。
-/// 蓝图写"1280B/帧"疑为 8kHz/8bit 口径；此处以可配置常量呈现，便于抓包后修正。
-pub const PCM_FRAME_BYTES_16K_16BIT_160MS: usize = 5120;
-
-/// 把原始 PCM 字节按帧大小切分并 base64 编码；不足一帧的尾段可选择丢弃。
-pub fn audio_chunks_to_frames(pcm: &[u8], frame_bytes: usize) -> Result<Vec<String>> {
-    if frame_bytes == 0 {
-        return Err(BsError::Protocol("帧大小必须 > 0".into()));
-    }
-    if pcm.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::with_capacity(pcm.len() / frame_bytes + 1);
-    for chunk in pcm.chunks(frame_bytes) {
-        if chunk.len() == frame_bytes {
-            out.push(base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                chunk,
-            ));
+    match kind.as_str() {
+        "transcript.partial" => {
+            let full_text = require_str(&payload, "fullText")
+                .ok_or_else(|| BsError::Protocol("transcript.partial 缺少 fullText".into()))?;
+            let revision = payload
+                .get("revision")
+                .and_then(Value::as_i64)
+                .unwrap_or(-1);
+            Ok(ServerEvent::TranscriptPartial {
+                revision,
+                full_text,
+                payload,
+            })
         }
-        // 防御：不足一帧的尾段丢弃，避免发送半帧导致服务端解码错位
+        "transcript.final" => {
+            let text = require_str(&payload, "fullText")
+                .or_else(|| require_str(&payload, "rawText"))
+                .ok_or_else(|| BsError::Protocol("transcript.final 缺少 rawText".into()))?;
+            Ok(ServerEvent::TranscriptFinal { text, payload })
+        }
+        "generation.started" => Ok(ServerEvent::GenerationStarted {
+            operation: require_str(&payload, "operation"),
+            payload,
+        }),
+        "generation.completed" => {
+            let result_text = require_str(&payload, "resultText")
+                .ok_or_else(|| BsError::Protocol("generation.completed 缺少 resultText".into()))?;
+            let generation_id = require_str(&payload, "generationId").ok_or_else(|| {
+                BsError::Protocol("generation.completed 缺少 generationId".into())
+            })?;
+            let operation = require_str(&payload, "operation")
+                .ok_or_else(|| BsError::Protocol("generation.completed 缺少 operation".into()))?;
+            if operation != "POLISH" && operation != "TRANSLATE" {
+                return Err(BsError::Protocol(format!(
+                    "generation.completed operation 非法: {}",
+                    operation
+                )));
+            }
+            let billed_chars = payload
+                .get("billedChars")
+                .and_then(Value::as_i64)
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| BsError::Protocol("generation.completed 缺少 billedChars".into()))?;
+            Ok(ServerEvent::GenerationCompleted {
+                result_text,
+                generation_id,
+                operation,
+                billed_chars,
+                payload,
+            })
+        }
+        "generation.failed" => Ok(ServerEvent::GenerationFailed {
+            code: require_str(&payload, "code").unwrap_or_default(),
+            payload,
+        }),
+        "audio.stored" => Ok(ServerEvent::AudioStored { payload }),
+        "error" => Ok(ServerEvent::Error {
+            code: require_str(&payload, "code").unwrap_or_default(),
+            message: require_str(&payload, "message").unwrap_or_default(),
+            retryable: payload
+                .get("retryable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }),
+        other if other.starts_with("utterance.") => Ok(ServerEvent::Utterance {
+            kind: other.to_string(),
+            payload,
+        }),
+        other => Ok(ServerEvent::Unknown {
+            kind: other.to_string(),
+        }),
     }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -90,42 +395,193 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_partial_and_final() {
-        let p = decode_server_frame(r#"{"event":"partial","text":"你好"}"#).expect("decode");
-        assert_eq!(p, ServerEvent::Partial { text: "你好".into() });
-        let f = decode_server_frame(r#"{"event":"final","text":"你好世界"}"#).expect("decode");
-        assert_eq!(f, ServerEvent::Final { text: "你好世界".into() });
+    fn encode_utterance_start_frame() {
+        let payload = StartPayload::new(Operation::Polish, None).expect("payload");
+        let control = ClientControl::UtteranceStart {
+            request_id: "req-1".into(),
+            utterance_id: "utt-1".into(),
+            payload,
+        };
+        let text = encode_control_frame(&control).expect("encode");
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["v"], 1);
+        assert_eq!(value["type"], "utterance.start");
+        assert_eq!(value["requestId"], "req-1");
+        assert_eq!(value["utteranceId"], "utt-1");
+        assert_eq!(value["payload"]["operation"], "POLISH");
+        assert_eq!(value["payload"]["sourceLanguage"], "AUTO");
+        assert!(value["payload"].get("targetLanguage").is_none());
+        assert_eq!(value["payload"]["audio"]["encoding"], "PCM_S16LE");
+        assert_eq!(value["payload"]["audio"]["sampleRateHz"], 16000);
+        assert_eq!(value["payload"]["audio"]["channels"], 1);
     }
 
     #[test]
-    fn decode_started_and_unknown() {
-        let s = decode_server_frame(r#"{"event":"started","session_id":"s1"}"#).expect("decode");
-        assert_eq!(s, ServerEvent::Started { session_id: "s1".into() });
-        let u = decode_server_frame(r#"{"event":"brand_new_stage"}"#).expect("decode");
-        assert_eq!(u, ServerEvent::Unknown);
+    fn encode_utterance_end_and_cancel() {
+        let end = ClientControl::UtteranceEnd {
+            request_id: "req-2".into(),
+            utterance_id: "utt-2".into(),
+            payload: json!({}),
+        };
+        let value: Value =
+            serde_json::from_str(&encode_control_frame(&end).expect("end")).expect("json");
+        assert_eq!(value["type"], "utterance.end");
+        assert_eq!(value["v"], 1);
+
+        let cancel = ClientControl::UtteranceCancel {
+            request_id: "req-3".into(),
+            utterance_id: "utt-3".into(),
+        };
+        let value: Value =
+            serde_json::from_str(&encode_control_frame(&cancel).expect("cancel")).expect("json");
+        assert_eq!(value["type"], "utterance.cancel");
+        assert_eq!(value["payload"], json!({}));
     }
 
     #[test]
-    fn decode_empty_and_invalid_error() {
+    fn reject_empty_ids() {
+        let control = ClientControl::UtteranceCancel {
+            request_id: "".into(),
+            utterance_id: "utt".into(),
+        };
+        assert!(encode_control_frame(&control).is_err());
+    }
+
+    #[test]
+    fn translate_requires_target_language() {
+        assert!(StartPayload::new(Operation::Translate, None).is_err());
+        assert!(StartPayload::new(Operation::Translate, Some("  ".into())).is_err());
+        assert!(StartPayload::new(Operation::Translate, Some("ja".into())).is_ok());
+        assert!(StartPayload::new(Operation::Polish, Some("ja".into()))
+            .expect("polish")
+            .target_language
+            .is_none());
+    }
+
+    #[test]
+    fn split_audio_frames_covers_tail() {
+        assert_eq!(AUDIO_FRAME_BYTES, 5_120);
+        let pcm = vec![0u8; AUDIO_FRAME_BYTES * 2 + 100];
+        let frames = split_audio_frames(&pcm);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].len(), AUDIO_FRAME_BYTES);
+        assert_eq!(frames[2].len(), 100);
+        assert!(split_audio_frames(&[]).is_empty());
+    }
+
+    #[test]
+    fn validate_audio_frame_bounds() {
+        assert!(validate_audio_frame(&vec![0u8; AUDIO_FRAME_BYTES]).is_ok());
+        assert!(validate_audio_frame(&vec![0u8; 100]).is_ok());
+        assert!(validate_audio_frame(&[]).is_err());
+        assert!(validate_audio_frame(&vec![0u8; AUDIO_FRAME_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn decode_transcript_partial_and_final() {
+        let p = decode_server_frame(
+            r#"{"type":"transcript.partial","payload":{"revision":3,"fullText":"你好"},"eventId":"e1","timestamp":"2026-12-17T00:00:00Z"}"#,
+        )
+        .expect("partial");
+        match p {
+            ServerEvent::TranscriptPartial {
+                revision,
+                full_text,
+                ..
+            } => {
+                assert_eq!(revision, 3);
+                assert_eq!(full_text, "你好");
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        let f =
+            decode_server_frame(r#"{"type":"transcript.final","payload":{"rawText":"你好世界"}}"#)
+                .expect("final");
+        assert_eq!(
+            f,
+            ServerEvent::TranscriptFinal {
+                text: "你好世界".into(),
+                payload: json!({"rawText": "你好世界"})
+            }
+        );
+    }
+
+    #[test]
+    fn decode_generation_completed() {
+        let e = decode_server_frame(
+            r#"{"type":"generation.completed","payload":{"resultText":"润色后","generationId":"g1","operation":"POLISH","billedChars":12}}"#,
+        )
+        .expect("completed");
+        match e {
+            ServerEvent::GenerationCompleted {
+                result_text,
+                generation_id,
+                operation,
+                billed_chars,
+                ..
+            } => {
+                assert_eq!(result_text, "润色后");
+                assert_eq!(generation_id, "g1");
+                assert_eq!(operation, "POLISH");
+                assert_eq!(billed_chars, 12);
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn decode_generation_completed_rejects_bad_operation() {
+        let raw = r#"{"type":"generation.completed","payload":{"resultText":"x","generationId":"g","operation":"DICTATE","billedChars":1}}"#;
+        assert!(decode_server_frame(raw).is_err());
+    }
+
+    #[test]
+    fn decode_error_and_unknown() {
+        let e = decode_server_frame(
+            r#"{"type":"error","payload":{"code":"TICKET_SIGNATURE_INVALID","message":"bad","retryable":true}}"#,
+        )
+        .expect("error");
+        assert_eq!(
+            e,
+            ServerEvent::Error {
+                code: "TICKET_SIGNATURE_INVALID".into(),
+                message: "bad".into(),
+                retryable: true
+            }
+        );
+        assert_eq!(
+            decode_server_frame(r#"{"type":"brand.new","payload":{}}"#).expect("unknown"),
+            ServerEvent::Unknown {
+                kind: "brand.new".into()
+            }
+        );
+    }
+
+    #[test]
+    fn decode_rejects_bad_input() {
         assert!(decode_server_frame("").is_err());
         assert!(decode_server_frame("not json").is_err());
+        assert!(decode_server_frame(r#"{"payload":{}}"#).is_err());
+        assert!(decode_server_frame(r#"{"type":"transcript.final","payload":{}}"#).is_err());
     }
 
     #[test]
-    fn encode_client_frames() {
-        let start = ClientFrame::Start { ticket: "t1".into(), asr_lang: "zh-CN".into() };
-        let s = encode_client_frame(&start).expect("encode");
-        assert!(s.contains("\"type\":\"start\""));
-        let back: ClientFrame = serde_json::from_str(&s).expect("roundtrip");
-        assert_eq!(back, start);
-    }
-
-    #[test]
-    fn audio_chunking_drops_partial_tail() {
-        let pcm = vec![0u8; PCM_FRAME_BYTES_16K_16BIT_160MS * 2 + 100];
-        let frames = audio_chunks_to_frames(&pcm, PCM_FRAME_BYTES_16K_16BIT_160MS).expect("chunks");
-        assert_eq!(frames.len(), 2, "尾段不足一帧应丢弃");
-        assert!(audio_chunks_to_frames(&pcm, 0).is_err());
-        assert!(audio_chunks_to_frames(&[], 100).expect("empty").is_empty());
+    fn terminal_event_detection() {
+        let final_ev =
+            decode_server_frame(r#"{"type":"transcript.final","payload":{"rawText":"x"}}"#)
+                .expect("final");
+        assert!(final_ev.is_terminal());
+        let partial =
+            decode_server_frame(r#"{"type":"transcript.partial","payload":{"fullText":"x"}}"#)
+                .expect("partial");
+        assert!(!partial.is_terminal());
+        let done = decode_server_frame(r#"{"type":"utterance.completed","payload":{}}"#)
+            .expect("completed");
+        assert!(done.is_terminal());
+        let ready =
+            decode_server_frame(r#"{"type":"utterance.ready","payload":{}}"#).expect("ready");
+        assert!(!ready.is_terminal());
+        assert_eq!(ready.kind(), "utterance.ready");
     }
 }

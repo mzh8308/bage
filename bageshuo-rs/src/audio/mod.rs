@@ -15,7 +15,12 @@ pub struct AudioConfig {
 impl AudioConfig {
     /// 原程序口径：48kHz / 4ch 采集 → 16kHz mono，每 160ms 一帧。
     pub fn original() -> Self {
-        Self { channels: 4, input_rate: 48_000, output_rate: 16_000, frame_ms: 160 }
+        Self {
+            channels: 4,
+            input_rate: 48_000,
+            output_rate: 16_000,
+            frame_ms: 160,
+        }
     }
 
     /// 防御性校验：参数必须在合理范围，且只支持整数倍降采样。
@@ -63,7 +68,9 @@ pub fn downmix_to_mono_16k(
         return Err(BsError::Audio("输入采样率不能低于输出采样率".into()));
     }
     if input_rate % output_rate != 0 {
-        return Err(BsError::Audio("仅支持整数倍降采样，请改用线性重采样".into()));
+        return Err(BsError::Audio(
+            "仅支持整数倍降采样，请改用线性重采样".into(),
+        ));
     }
     if interleaved.len() % channels != 0 {
         return Err(BsError::Audio("PCM 数据长度不是声道数的整数倍".into()));

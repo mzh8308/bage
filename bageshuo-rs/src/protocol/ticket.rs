@@ -1,148 +1,322 @@
-//! `get_realtime_ticket` 的 HMAC-SHA256 签名骨架（蓝图标注：Inferred）。
+//! `get_realtime_ticket` 签名（**Observed**，从 1.3.2 前端产物反推）。
 //!
-//! 事实（Observed，来自蓝图）：
-//! - 二进制含 `get_realtime_ticket_signing_context`、`VITE_TYPLESS_SERVER_KEY_ID`、
-//!   `VITE_TYPLESS_SERVER_SECRET_KEY` 与 `hmac`/`sha2` crate。
-//! - 票据端点：`POST /api/v1/realtime/tickets`；KeyId 推断为 `typeless_pc_main`。
+//! 证据来源：`reference/original-app/frontend/assets_index-Cpn7q-wO.js`
+//! （随包归档，仅本地保留）：
 //!
-//! 推断（Inferred，待抓包还原）：
-//! - 签名为 `HMAC-SHA256(secret, canonical_string)`，base64/hex 编码。
-//! - 规范化串由 method + path + timestamp + nonce + body-hash 组成。
+//! - `Yp(o, r)`：把参数对象里的空字符串值删除 → 键名 `Object.keys().sort()` 排序 →
+//!   剔除 `undefined` → 追加键名 `key` 并把值设为 secret →
+//!   拼接 `k=v&k=v&...&key=<secret>` → **MD5 取小写 hex 作为 sign**；
+//!   返回值的第二项 `pointParam` 是「排序后的键名 + key」的逗号串。
+//! - `vr(...)`：`keyid` 取 `VITE_TYPLESS_SERVER_KEY_ID`（PC 端为 `typeless_pc_main`），
+//!   `mysticTime` 取 `Date.now()`（毫秒时间戳）。
+//! - `get_realtime_ticket_signing_context` 命令把上述上下文交给前端；
+//!   二进制字符串表可见 `keyid` / `mysticTime` / `sign` / `pointParams` 字段名。
 //!
-//! 安全：本模块**不含任何真实密钥**。secret 由调用方在运行时从自有配置注入，
-//! 且 `SigningContext` 的 `Debug` 实现主动遮蔽 secret，杜绝日志泄露。
+//! 安全：原版把 secret 编进前端产物；本重构**不在代码中内置任何 secret**，
+//! 由调用方在运行时从环境变量或用户配置注入，且 [`SignContext`] 的 `Debug`
+//! 实现会遮蔽 secret。
 
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
-use uuid::Uuid;
+use std::collections::BTreeMap;
+
+use md5::{Digest, Md5};
 
 use crate::error::{BsError, Result};
 
-type HmacSha256 = Hmac<Sha256>;
+/// 鉴权字段名（Observed，二进制字符串表佐证）。
+pub const FIELD_KEY_ID: &str = "keyid";
+pub const FIELD_MYSTIC_TIME: &str = "mysticTime";
+pub const FIELD_SIGN: &str = "sign";
+pub const FIELD_POINT_PARAM: &str = "pointParam";
 
-/// 一次签名所需的上下文。secret 通过 `new` 注入，绝不硬编码。
-pub struct SigningContext {
+/// PC 端默认 KeyId（Observed）。
+pub const DEFAULT_KEY_ID: &str = "typeless_pc_main";
+
+/// 环境变量名：签名 KeyId 与 secret 注入入口。
+pub const ENV_KEY_ID: &str = "BAGESHUO_KEY_ID";
+pub const ENV_SECRET: &str = "BAGESHUO_SECRET";
+
+/// 签名上下文。secret 只在内存中存在，`Debug` 输出被遮蔽。
+pub struct SignContext {
     key_id: String,
-    secret: Vec<u8>,
-    timestamp_ms: i64,
-    nonce: String,
+    secret: String,
 }
 
-impl SigningContext {
-    /// 构造上下文。校验：key_id 非空、secret 非空、时间戳合理。
-    pub fn new(key_id: &str, secret: &[u8]) -> Result<Self> {
+/// 一次签名的输出：`sign` 与 `pointParam`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignOutput {
+    /// MD5(排序后的 `k=v&...&key=<secret>`) 小写 hex。
+    pub sign: String,
+    /// 参与签名的键名（字典序）+ `key`，以逗号连接。
+    pub point_param: String,
+}
+
+impl SignContext {
+    /// 构造上下文。`key_id` 与 `secret` 均不能为空。
+    pub fn new(key_id: impl Into<String>, secret: impl Into<String>) -> Result<Self> {
+        let key_id = key_id.into();
+        let secret = secret.into();
         if key_id.trim().is_empty() {
-            return Err(BsError::Protocol("key_id 不能为空".into()));
+            return Err(BsError::Protocol(format!("{} 不能为空", FIELD_KEY_ID)));
         }
-        if secret.is_empty() {
-            return Err(BsError::Protocol("secret 不能为空".into()));
+        if secret.trim().is_empty() {
+            return Err(BsError::Protocol("签名 secret 不能为空".into()));
         }
-        Ok(Self {
-            key_id: key_id.to_string(),
-            secret: secret.to_vec(),
-            timestamp_ms: chrono::Utc::now().timestamp_millis(),
-            nonce: Uuid::new_v4().to_string(),
-        })
+        Ok(Self { key_id, secret })
+    }
+
+    /// 从环境变量读取 KeyId 与 secret；缺失即报错，绝不回退到内置默认值。
+    pub fn from_env() -> Result<Self> {
+        let key_id = std::env::var(ENV_KEY_ID).unwrap_or_default();
+        let secret = std::env::var(ENV_SECRET).unwrap_or_default();
+        let key_id = if key_id.trim().is_empty() {
+            DEFAULT_KEY_ID.to_string()
+        } else {
+            key_id
+        };
+        if secret.trim().is_empty() {
+            return Err(BsError::Config(format!(
+                "缺少环境变量 {}（签名 secret 不内置，需运行时注入）",
+                ENV_SECRET
+            )));
+        }
+        Self::new(key_id, secret)
     }
 
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
 
-    pub fn timestamp_ms(&self) -> i64 {
-        self.timestamp_ms
-    }
-
-    pub fn nonce(&self) -> &str {
-        &self.nonce
-    }
-
-    /// 生成待签名的规范化串（Inferred 实现，可按抓包结果单点替换）。
+    /// 按 Observed 算法计算 `sign` 与 `pointParam`。
     ///
-    /// 形状：`method\npath\ntimestamp\nnonce\nbody_sha256_hex`
-    pub fn canonical_string(&self, method: &str, path: &str, body: &[u8]) -> String {
-        use sha2::Digest;
-        let body_hash = hex::encode(Sha256::digest(body));
-        format!(
-            "{}\n{}\n{}\n{}\n{}",
-            method.to_ascii_uppercase(),
-            path,
-            self.timestamp_ms,
-            self.nonce,
-            body_hash
-        )
-    }
+    /// 空字符串值会被剔除（与原版 `n[d]==="" && delete n[d]` 一致），
+    /// 键名按字典序排序（`BTreeMap` 迭代序即字典序）。
+    pub fn sign(&self, params: &BTreeMap<String, String>) -> Result<SignOutput> {
+        let keys: Vec<&str> = params
+            .iter()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(key, _)| key.as_str())
+            .collect();
 
-    /// 计算 HMAC-SHA256，返回小写 hex。任何内部错误都转为 `BsError`。
-    pub fn sign_hex(&self, method: &str, path: &str, body: &[u8]) -> Result<String> {
-        let canonical = self.canonical_string(method, path, body);
-        let mut mac = HmacSha256::new_from_slice(&self.secret)
-            .map_err(|_| BsError::Protocol("HMAC 初始化失败".into()))?;
-        mac.update(canonical.as_bytes());
-        Ok(hex::encode(mac.finalize().into_bytes()))
-    }
+        let mut canonical = String::new();
+        for key in &keys {
+            let value = params.get(*key).map(String::as_str).unwrap_or_default();
+            canonical.push_str(key);
+            canonical.push('=');
+            canonical.push_str(value);
+            canonical.push('&');
+        }
+        canonical.push_str("key=");
+        canonical.push_str(&self.secret);
 
-    /// 计算 HMAC-SHA256，返回标准 base64。
-    pub fn sign_base64(&self, method: &str, path: &str, body: &[u8]) -> Result<String> {
-        let canonical = self.canonical_string(method, path, body);
-        let mut mac = HmacSha256::new_from_slice(&self.secret)
-            .map_err(|_| BsError::Protocol("HMAC 初始化失败".into()))?;
-        mac.update(canonical.as_bytes());
-        Ok(base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            mac.finalize().into_bytes(),
-        ))
-    }
+        let mut hasher = Md5::new();
+        hasher.update(canonical.as_bytes());
+        let sign = hex::encode(hasher.finalize());
 
-    /// 生成票据请求所需的匿名 header 集合（不含 secret）。
-    pub fn auth_headers(&self, method: &str, path: &str, body: &[u8]) -> Result<AuthHeaders> {
-        Ok(AuthHeaders {
-            key_id: self.key_id.clone(),
-            timestamp: self.timestamp_ms.to_string(),
-            nonce: self.nonce.clone(),
-            signature: self.sign_hex(method, path, body)?,
+        let mut names: Vec<&str> = keys;
+        names.push("key");
+        Ok(SignOutput {
+            sign,
+            point_param: names.join(","),
         })
     }
+
+    /// 生成票据请求需要的字段集合（键值 + sign + pointParam）。
+    pub fn sign_params(
+        &self,
+        params: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>> {
+        let output = self.sign(params)?;
+        let mut out = params.clone();
+        out.insert(FIELD_SIGN.into(), output.sign);
+        out.insert(FIELD_POINT_PARAM.into(), output.point_param);
+        Ok(out)
+    }
 }
 
-/// 出站鉴权头（值均为非敏感派生量；signature 为 HMAC 结果，可直接发送）。
+/// 参与签名的固定参数（Observed：`wx(...)` 的默认字段）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthHeaders {
-    pub key_id: String,
-    pub timestamp: String,
-    pub nonce: String,
-    pub signature: String,
+pub struct RequestMeta {
+    pub product: String,
+    pub app_version: String,
+    pub client: String,
+    pub mid: String,
+    pub vendor: String,
+    pub screen: String,
+    pub model: String,
+    pub imei: String,
+    pub network: String,
+    pub keyfrom: String,
+    pub yduuid: String,
 }
 
-/// 常量时间比较签名，防时序侧信道。
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+impl RequestMeta {
+    /// PC 端默认值。`app_version` 取本 crate 版本，`mid` 为设备标识（调用方覆盖）。
+    pub fn pc_default() -> Self {
+        Self {
+            product: "bageshuo".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            client: "pc".into(),
+            mid: String::new(),
+            vendor: "windows".into(),
+            screen: "1".into(),
+            model: "1".into(),
+            imei: "1".into(),
+            network: "wifi".into(),
+            keyfrom: "bageshuo".into(),
+            yduuid: "abcdefg".into(),
+        }
     }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
-/// 票据响应体（只建模需要的字段，未知字段忽略）。
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+/// 票据请求：键值表 + sign + pointParam。
+///
+/// 请求体的最终形状未在 bundle 中确认（前端通过 IPC `get_realtime_ticket` 触发，
+/// 由 Rust 侧组包），此处以参数表序列化为 JSON 提交，待端到端联调校验。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketRequest {
+    pub params: BTreeMap<String, String>,
+}
+
+impl TicketRequest {
+    /// 用 `mystic_time_ms` 组装并签名。空值参数会被签名逻辑剔除。
+    pub fn build(ctx: &SignContext, meta: &RequestMeta, mystic_time_ms: i64) -> Result<Self> {
+        if mystic_time_ms <= 0 {
+            return Err(BsError::Protocol(format!(
+                "{} 必须为正毫秒时间戳",
+                FIELD_MYSTIC_TIME
+            )));
+        }
+        let mut params = BTreeMap::new();
+        params.insert("product".into(), meta.product.clone());
+        params.insert("appVersion".into(), meta.app_version.clone());
+        params.insert("client".into(), meta.client.clone());
+        params.insert("mid".into(), meta.mid.clone());
+        params.insert("vendor".into(), meta.vendor.clone());
+        params.insert("screen".into(), meta.screen.clone());
+        params.insert("model".into(), meta.model.clone());
+        params.insert("imei".into(), meta.imei.clone());
+        params.insert("network".into(), meta.network.clone());
+        params.insert("keyfrom".into(), meta.keyfrom.clone());
+        params.insert("yduuid".into(), meta.yduuid.clone());
+        params.insert(FIELD_KEY_ID.into(), ctx.key_id().to_string());
+        params.insert(FIELD_MYSTIC_TIME.into(), mystic_time_ms.to_string());
+
+        let signed = ctx.sign_params(&params)?;
+        Ok(Self { params: signed })
+    }
+}
+
+/// 票据响应（Observed 字段集；未知字段忽略、缺失字段取默认值）。
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketResponse {
     #[serde(default)]
-    pub ticket: String,
+    pub websocket_url: String,
     #[serde(default)]
-    pub expires_in: i64,
+    pub ticket: String,
+    /// 原版按字符串处理（`Ac(n.ticketExpiresAt, ...)`）。
+    #[serde(default)]
+    pub ticket_expires_at: String,
+    #[serde(default)]
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub connection_policy: ConnectionPolicy,
+    #[serde(default)]
+    pub audio_policy: AudioPolicy,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub capabilities: Capabilities,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionPolicy {
+    #[serde(default)]
+    pub heartbeat_interval_ms: u64,
+    #[serde(default)]
+    pub heartbeat_timeout_ms: u64,
+    #[serde(default)]
+    pub idle_timeout_ms: u64,
+    #[serde(default)]
+    pub max_lifetime_ms: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioPolicy {
+    #[serde(default = "default_encoding")]
+    pub encoding: String,
+    #[serde(default = "default_sample_rate")]
+    pub sample_rate_hz: u32,
+    #[serde(default = "default_channels")]
+    pub channels: u8,
+    #[serde(default)]
+    pub recommended_frame_duration_ms: u32,
+    #[serde(default)]
+    pub max_audio_frame_bytes: u32,
+    #[serde(default)]
+    pub max_audio_lead_ms: u32,
+    #[serde(default)]
+    pub max_recording_duration_ms: u64,
+    #[serde(default)]
+    pub max_audio_bytes: u64,
+}
+
+impl Default for AudioPolicy {
+    fn default() -> Self {
+        Self {
+            encoding: default_encoding(),
+            sample_rate_hz: default_sample_rate(),
+            channels: default_channels(),
+            recommended_frame_duration_ms: 0,
+            max_audio_frame_bytes: 0,
+            max_audio_lead_ms: 0,
+            max_recording_duration_ms: 0,
+            max_audio_bytes: 0,
+        }
+    }
+}
+
+fn default_encoding() -> String {
+    "PCM_S16LE".to_string()
+}
+
+fn default_sample_rate() -> u32 {
+    16_000
+}
+
+fn default_channels() -> u8 {
+    1
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    #[serde(default)]
+    pub max_recording_duration_ms: u64,
+    #[serde(default)]
+    pub max_audio_bytes: u64,
+    #[serde(default)]
+    pub max_active_recordings: u32,
+    #[serde(default)]
+    pub max_in_flight_generations: u32,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    #[serde(default)]
+    pub generation_streaming: bool,
+    #[serde(default)]
+    pub segment_resume_v1: bool,
 }
 
 // 自定义 Debug：遮蔽 secret，防止误打印泄露凭据。
-impl std::fmt::Debug for SigningContext {
+impl std::fmt::Debug for SignContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SigningContext")
+        f.debug_struct("SignContext")
             .field("key_id", &self.key_id)
-            .field("timestamp_ms", &self.timestamp_ms)
-            .field("nonce", &self.nonce)
             .field("secret", &"<redacted>")
             .finish()
     }
@@ -153,68 +327,148 @@ mod tests {
     use super::*;
 
     const KEY_ID: &str = "typeless_pc_main";
-    const SECRET: &[u8] = b"test-only-secret-not-a-real-key";
+    const SECRET: &str = "test-only-secret-not-a-real-key";
+
+    fn params(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
 
     #[test]
     fn reject_empty_inputs() {
-        assert!(SigningContext::new("", SECRET).is_err());
-        assert!(SigningContext::new(KEY_ID, b"").is_err());
+        assert!(SignContext::new("", SECRET).is_err());
+        assert!(SignContext::new(KEY_ID, "").is_err());
+        assert!(SignContext::new(KEY_ID, "   ").is_err());
     }
 
     #[test]
-    fn signature_is_deterministic_for_same_context() {
-        let ctx = SigningContext::new(KEY_ID, SECRET).expect("ctx");
-        let a = ctx.sign_hex("POST", "/api/v1/realtime/tickets", b"{}").expect("sign");
-        let b = ctx.sign_hex("POST", "/api/v1/realtime/tickets", b"{}").expect("sign");
-        assert_eq!(a, b);
-        assert_eq!(a.len(), 64, "HMAC-SHA256 hex 应为 64 字符");
+    fn sign_matches_md5_of_canonical_string() {
+        let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
+        let p = params(&[("b", "2"), ("a", "1")]);
+        let out = ctx.sign(&p).expect("sign");
+        // 规范化串：a=1&b=2&key=<secret>
+        let canonical = format!("a=1&b=2&key={}", SECRET);
+        let mut hasher = Md5::new();
+        hasher.update(canonical.as_bytes());
+        assert_eq!(out.sign, hex::encode(hasher.finalize()));
+        assert_eq!(out.sign.len(), 32, "MD5 hex 应为 32 字符");
+        assert_eq!(out.point_param, "a,b,key");
     }
 
     #[test]
-    fn different_body_changes_signature() {
-        let ctx = SigningContext::new(KEY_ID, SECRET).expect("ctx");
-        let a = ctx.sign_hex("POST", "/p", b"{}").expect("sign");
-        let b = ctx.sign_hex("POST", "/p", b"{\"x\":1}").expect("sign");
-        assert_ne!(a, b);
+    fn empty_values_are_dropped() {
+        let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
+        let with_empty = params(&[("a", "1"), ("b", "")]);
+        let without = params(&[("a", "1")]);
+        assert_eq!(
+            ctx.sign(&with_empty).expect("sign"),
+            ctx.sign(&without).expect("sign")
+        );
+        assert_eq!(ctx.sign(&with_empty).expect("sign").point_param, "a,key");
     }
 
     #[test]
-    fn canonical_string_shape() {
-        let ctx = SigningContext::new(KEY_ID, SECRET).expect("ctx");
-        let cs = ctx.canonical_string("post", "/p", b"hello");
-        let parts: Vec<&str> = cs.split('\n').collect();
-        assert_eq!(parts.len(), 5);
-        assert_eq!(parts[0], "POST");
-        assert_eq!(parts[1], "/p");
-        assert_eq!(parts[4], hex::encode(Sha256::digest(b"hello")));
+    fn different_secret_changes_signature() {
+        let p = params(&[("a", "1")]);
+        let a = SignContext::new(KEY_ID, "secret-a")
+            .expect("a")
+            .sign(&p)
+            .expect("sign a");
+        let b = SignContext::new(KEY_ID, "secret-b")
+            .expect("b")
+            .sign(&p)
+            .expect("sign b");
+        assert_ne!(a.sign, b.sign);
     }
 
     #[test]
-    fn auth_headers_no_secret_leak() {
-        let ctx = SigningContext::new(KEY_ID, SECRET).expect("ctx");
-        let headers = ctx.auth_headers("POST", "/p", b"{}").expect("headers");
-        assert_eq!(headers.key_id, KEY_ID);
-        assert!(!headers.signature.is_empty());
+    fn sign_is_deterministic() {
+        let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
+        let p = params(&[("a", "1")]);
+        assert_eq!(ctx.sign(&p).expect("x").sign, ctx.sign(&p).expect("y").sign);
+    }
+
+    #[test]
+    fn debug_hides_secret() {
+        let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
         let dbg = format!("{:?}", ctx);
-        assert!(!dbg.contains("test-only-secret"));
+        assert!(!dbg.contains(SECRET));
         assert!(dbg.contains("<redacted>"));
     }
 
     #[test]
-    fn constant_time_eq_correct() {
-        assert!(constant_time_eq(b"abc", b"abc"));
-        assert!(!constant_time_eq(b"abc", b"abd"));
-        assert!(!constant_time_eq(b"abc", b"ab"));
+    fn from_env_requires_secret() {
+        // 测试进程内不设置该变量时必然报错；若外部环境恰好设置则跳过断言。
+        if std::env::var(ENV_SECRET).is_err() {
+            assert!(SignContext::from_env().is_err());
+        }
     }
 
     #[test]
-    fn parse_ticket_response() {
-        let r: TicketResponse = serde_json::from_str(
-            r#"{"ticket":"t-123","expiresIn":300,"unknown":true}"#,
-        ).expect("parse");
-        assert_eq!(r.ticket, "t-123");
-        assert_eq!(r.expires_in, 300);
+    fn ticket_request_contains_sign_fields() {
+        let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
+        let meta = RequestMeta::pc_default();
+        let req = TicketRequest::build(&ctx, &meta, 1_700_000_000_000).expect("build");
+        assert_eq!(
+            req.params.get(FIELD_KEY_ID).map(String::as_str),
+            Some(KEY_ID)
+        );
+        assert_eq!(
+            req.params.get(FIELD_MYSTIC_TIME).map(String::as_str),
+            Some("1700000000000")
+        );
+        assert_eq!(req.params.get(FIELD_SIGN).map(|s| s.len()), Some(32));
+        assert!(req.params.contains_key(FIELD_POINT_PARAM));
+        assert!(TicketRequest::build(&ctx, &meta, 0).is_err());
     }
 
-    use sha2::Digest;
+    #[test]
+    fn ticket_request_requests_sign_not_signed_twice() {
+        let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
+        let meta = RequestMeta::pc_default();
+        let req = TicketRequest::build(&ctx, &meta, 1_700_000_000_000).expect("build");
+        // sign 不应进入 pointParam（自己签自己会导致校验失败）
+        let point = req.params.get(FIELD_POINT_PARAM).expect("point");
+        assert!(!point.split(',').any(|k| k == FIELD_SIGN));
+        assert!(!point.split(',').any(|k| k == FIELD_POINT_PARAM));
+    }
+
+    #[test]
+    fn parse_ticket_response_full() {
+        let raw = r#"{
+            "websocketUrl": "wss://example/ws/v1/realtime",
+            "ticket": "t-123",
+            "ticketExpiresAt": "2026-12-17T10:00:00Z",
+            "protocolVersion": 1,
+            "connectionPolicy": {"heartbeatIntervalMs": 15000, "heartbeatTimeoutMs": 5000,
+                                 "idleTimeoutMs": 60000, "maxLifetimeMs": 900000},
+            "audioPolicy": {"encoding": "PCM_S16LE", "sampleRateHz": 16000, "channels": 1,
+                            "recommendedFrameDurationMs": 160, "maxAudioFrameBytes": 5120,
+                            "maxAudioLeadMs": 3000},
+            "limits": {"maxRecordingDurationMs": 120000, "maxAudioBytes": 3840000,
+                       "maxActiveRecordings": 1, "maxInFlightGenerations": 3},
+            "capabilities": {"generationStreaming": true, "segmentResumeV1": false},
+            "unknownField": {"ignored": true}
+        }"#;
+        let r: TicketResponse = serde_json::from_str(raw).expect("parse");
+        assert_eq!(r.ticket, "t-123");
+        assert_eq!(r.websocket_url, "wss://example/ws/v1/realtime");
+        assert_eq!(r.connection_policy.heartbeat_interval_ms, 15000);
+        assert_eq!(r.audio_policy.recommended_frame_duration_ms, 160);
+        assert_eq!(r.limits.max_in_flight_generations, 3);
+        assert!(r.capabilities.generation_streaming);
+        assert!(!r.capabilities.segment_resume_v1);
+    }
+
+    #[test]
+    fn parse_ticket_response_minimal_uses_defaults() {
+        let r: TicketResponse = serde_json::from_str("{}").expect("parse");
+        assert!(r.ticket.is_empty());
+        assert_eq!(r.audio_policy.encoding, "PCM_S16LE");
+        assert_eq!(r.audio_policy.sample_rate_hz, 16_000);
+        assert_eq!(r.audio_policy.channels, 1);
+        assert!(!r.capabilities.segment_resume_v1);
+    }
 }

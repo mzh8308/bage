@@ -43,26 +43,71 @@ fn include_dir(path: &str) -> Option<(&'static str, &'static [u8])> {
     // JS
     asset!("text/javascript; charset=utf-8", "assets/index-Cpn7q-wO.js");
     asset!("text/javascript; charset=utf-8", "assets/App-BAwCVb1O.js");
-    asset!("text/javascript; charset=utf-8", "assets/hotkeys-GpFqW6M2.js");
-    asset!("text/javascript; charset=utf-8", "assets/useTargetLanguageOptions-DAzzb1qY.js");
-    asset!("text/javascript; charset=utf-8", "assets/desktopPet-CRL0s8lw.js");
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/hotkeys-GpFqW6M2.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/useTargetLanguageOptions-DAzzb1qY.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/desktopPet-CRL0s8lw.js"
+    );
     asset!("text/javascript; charset=utf-8", "assets/x-C5URMZNh.js");
     asset!("text/javascript; charset=utf-8", "assets/theme-UJX8QzJf.js");
-    asset!("text/javascript; charset=utf-8", "assets/HotWordToast-DDBSvw-b.js");
-    asset!("text/javascript; charset=utf-8", "assets/SettingsWindow-UkIUQeM1.js");
-    asset!("text/javascript; charset=utf-8", "assets/desktopPetAppearances-BSsQZKdS.js");
-    asset!("text/javascript; charset=utf-8", "assets/IslandNoticeWindow-D2PdPZlx.js");
-    asset!("text/javascript; charset=utf-8", "assets/LanguagePickerWindow-COOQnRT6.js");
-    asset!("text/javascript; charset=utf-8", "assets/lottie_light-BqBDdf3t.js");
-    asset!("text/javascript; charset=utf-8", "assets/DesktopPetWindow-BaX_ZCKz.js");
-    asset!("text/javascript; charset=utf-8", "assets/useTargetLanguageOptions-DAzzb1qY.js");
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/HotWordToast-DDBSvw-b.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/SettingsWindow-UkIUQeM1.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/desktopPetAppearances-BSsQZKdS.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/IslandNoticeWindow-D2PdPZlx.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/LanguagePickerWindow-COOQnRT6.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/lottie_light-BqBDdf3t.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/DesktopPetWindow-BaX_ZCKz.js"
+    );
+    asset!(
+        "text/javascript; charset=utf-8",
+        "assets/useTargetLanguageOptions-DAzzb1qY.js"
+    );
     // CSS
     asset!("text/css; charset=utf-8", "assets/index-Bbx0C2fF.css");
     asset!("text/css; charset=utf-8", "assets/App-BRyTUWxO.css");
-    asset!("text/css; charset=utf-8", "assets/useTargetLanguageOptions-DD03V0DX.css");
-    asset!("text/css; charset=utf-8", "assets/SettingsWindow-By5GCcPV.css");
-    asset!("text/css; charset=utf-8", "assets/IslandNoticeWindow-eZ6Kzn9a.css");
-    asset!("text/css; charset=utf-8", "assets/DesktopPetWindow-vQXaJpfC.css");
+    asset!(
+        "text/css; charset=utf-8",
+        "assets/useTargetLanguageOptions-DD03V0DX.css"
+    );
+    asset!(
+        "text/css; charset=utf-8",
+        "assets/SettingsWindow-By5GCcPV.css"
+    );
+    asset!(
+        "text/css; charset=utf-8",
+        "assets/IslandNoticeWindow-eZ6Kzn9a.css"
+    );
+    asset!(
+        "text/css; charset=utf-8",
+        "assets/DesktopPetWindow-vQXaJpfC.css"
+    );
     // 图片 / SVG
     asset!("image/png", "assets/netease-bage-say-icon-DP0A-D2V.png");
     asset!("image/png", "assets/netease-bage-say-wordmark-CG77spNk.png");
@@ -165,8 +210,8 @@ fn main() -> wry::Result<()> {
     // 防御性预检：Linux 无显示环境优雅退出（Windows 用系统 WebView2 无需此检）
     #[cfg(not(target_os = "windows"))]
     {
-        let has_display = std::env::var_os("DISPLAY").is_some()
-            || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let has_display =
+            std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
         if !has_display {
             eprintln!("bageshuo-native：未检测到图形显示环境，请在桌面会话或 xvfb-run 中运行。");
             return Ok(());

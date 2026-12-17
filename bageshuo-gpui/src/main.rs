@@ -8,6 +8,7 @@ mod overlay;
 mod runtime;
 mod state;
 mod theme;
+mod tray;
 mod views;
 
 use std::sync::{Arc, Mutex};
@@ -18,12 +19,14 @@ use bageshuo_rs::hotkey::HotkeyAction;
 use bageshuo_rs::pipeline::PipelineUpdate;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgba, size, App, Application, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent,
-    Render, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    div, px, rgba, size, AnyWindowHandle, App, AppContext, Application, Bounds, Context,
+    FocusHandle, IntoElement, KeyDownEvent, Render, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
 };
 use overlay::{OverlayState, OverlayView};
 use runtime::{Runtime, UiEvent};
 use state::{AppModel, Page, Recorder};
+use tray::{Tray, TrayEvent};
 
 pub struct Root {
     pub model: AppModel,
@@ -32,6 +35,7 @@ pub struct Root {
     overlay: Option<WindowHandle<OverlayView>>,
     overlay_state: Arc<Mutex<OverlayState>>,
     overlay_gen: u64,
+    main_handle: Option<AnyWindowHandle>,
 }
 
 impl Root {
@@ -42,8 +46,9 @@ impl Root {
             model.toast(err.clone());
         }
 
-        // 轮询后台事件（热键 / 听写链路），在主线程更新状态。
+        // 轮询后台事件（热键 / 听写链路）与托盘事件，在主线程更新状态。
         let events = runtime.events.clone();
+        let tray = Tray::start();
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(40))
@@ -57,10 +62,17 @@ impl Root {
                 }
                 out
             };
-            if batch.is_empty() {
+            let tray_events = tray.poll();
+            if batch.is_empty() && tray_events.is_empty() {
                 continue;
             }
             let updated = this.update(cx, |root, cx| {
+                for event in tray_events {
+                    match event {
+                        TrayEvent::ShowMain => root.show_main_window(cx),
+                        TrayEvent::Quit => cx.quit(),
+                    }
+                }
                 for event in batch {
                     root.on_runtime_event(event, cx);
                 }
@@ -78,7 +90,18 @@ impl Root {
             overlay: None,
             overlay_state: Arc::new(Mutex::new(OverlayState::default())),
             overlay_gen: 0,
+            main_handle: None,
         }
+    }
+
+    /// 从托盘恢复主窗口（隐藏后重新显示并前置）。
+    fn show_main_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.main_handle {
+            let _ = cx.update_window(handle, |_, window, _| {
+                tray::show_window(window);
+            });
+        }
+        cx.activate(true);
     }
 
     fn on_runtime_event(&mut self, event: UiEvent, cx: &mut Context<Self>) {
@@ -352,10 +375,25 @@ fn main() {
             },
             |_, cx| cx.new(Root::new),
         );
-        if let Err(err) = result {
-            eprintln!("主窗口创建失败：{err}");
-            return;
-        }
+        let handle = match result {
+            Ok(handle) => handle,
+            Err(err) => {
+                eprintln!("主窗口创建失败：{err}");
+                return;
+            }
+        };
+        // 记录主窗口句柄（托盘恢复用），并接管关闭按钮：隐藏到托盘而非退出。
+        let _ = handle.update(cx, |root, window, cx| {
+            root.main_handle = Some(window.window_handle());
+            window.on_window_should_close(cx, |window, _| {
+                if tray::close_hides_to_tray() {
+                    tray::hide_window(window);
+                    false
+                } else {
+                    true
+                }
+            });
+        });
         cx.activate(true);
     });
 }

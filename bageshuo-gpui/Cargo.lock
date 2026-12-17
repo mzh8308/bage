@@ -555,6 +555,7 @@ dependencies = [
  "dirs 5.0.1",
  "gpui",
  "muda",
+ "raw-window-handle",
  "serde_json",
  "tempfile",
  "tokio",

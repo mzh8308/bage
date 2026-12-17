@@ -2,9 +2,10 @@
 //!
 //! 防御性要点：
 //! - 所有字段都有 `serde(default)` 兜底，缺字段/旧版本配置不会导致解析失败。
-//! - 未知字段被忽略，兼容未来版本新增键。
+//! - 未知字段原样保留（`login` / `accountSessionToken` 等），保存设置时不会丢失原版登录态；
+//!   保留字段不参与 `Debug` 输出，避免凭据进入日志。
 //! - 写入采用「临时文件 + fsync + 原子 rename」，避免中途崩溃损坏原配置。
-//! - 目录不存在时自动创建；凭据类字段（PCI/PC/token）不建模、**不落日志**。
+//! - 目录不存在时自动创建；凭据类字段（PCI/PC/token）不建模、**不打印**。
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,21 @@ pub const SETTINGS_FILE_NAME: &str = "bageshuo-settings-v2.json";
 pub const HISTORY_FILE_NAME: &str = "bageshuo-history.sqlite3";
 /// store 文件名。
 pub const STORE_FILE_NAME: &str = "bageshuo-store.json";
+
+/// 未建模字段的原样保留容器。
+///
+/// 原版配置根对象含 `login`、`accountSessionToken`、`history`、`accountProfiles` 等键，
+/// 其中含凭据；保存设置时必须原样写回，否则会清掉用户的登录态。
+/// 这里刻意不把内容暴露给 `Debug`，防止误打印到日志。
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ExtraFields(pub serde_json::Map<String, serde_json::Value>);
+
+impl std::fmt::Debug for ExtraFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ExtraFields({} keys)", self.0.len())
+    }
+}
 
 /// `settings` 内的 32 项用户设置，全部带默认值（camelCase 对齐原 JSON）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -56,6 +72,9 @@ pub struct Settings {
     pub test_mode_enabled: bool,
     pub realtime_server_base_url: String,
     pub realtime_websocket_url: String,
+    /// `settings` 内未建模的键原样保留。
+    #[serde(flatten)]
+    pub extra: ExtraFields,
 }
 
 impl Default for Settings {
@@ -93,6 +112,7 @@ impl Default for Settings {
             test_mode_enabled: false,
             realtime_server_base_url: "https://dict-typeless.youdao.com".into(),
             realtime_websocket_url: "wss://dict-typeless.youdao.com/ws/v1/realtime".into(),
+            extra: ExtraFields::default(),
         }
     }
 }
@@ -119,7 +139,7 @@ impl Settings {
     }
 }
 
-/// 配置根对象（对应 `bageshuo-settings-v2.json`）。未知字段忽略，缺字段走默认。
+/// 配置根对象（对应 `bageshuo-settings-v2.json`）。未知字段原样保留，缺字段走默认。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SettingsV2 {
@@ -128,6 +148,9 @@ pub struct SettingsV2 {
     pub device_id: String,
     pub legacy_installation: bool,
     pub recorder_shortcut_tip_shown: bool,
+    /// 顶层未建模字段（`login` / `accountSessionToken` / `history` 等）原样保留。
+    #[serde(flatten)]
+    pub extra: ExtraFields,
 }
 
 impl Default for SettingsV2 {
@@ -138,6 +161,7 @@ impl Default for SettingsV2 {
             device_id: uuid::Uuid::new_v4().to_string(),
             legacy_installation: false,
             recorder_shortcut_tip_shown: false,
+            extra: ExtraFields::default(),
         }
     }
 }
@@ -264,11 +288,32 @@ mod tests {
     }
 
     #[test]
-    fn credentials_not_modeled_or_serialized() {
-        let json = r#"{"settings":{},"login":{"pci":"SECRET_SHOULD_NOT_BE_COPIED"}}"#;
-        let file: SettingsV2 = serde_json::from_str(json).expect("test json");
-        let serialized = serde_json::to_string(&file).expect("serialize");
-        assert!(!serialized.contains("SECRET_SHOULD_NOT_BE_COPIED"));
+    fn unknown_fields_survive_save_but_not_debug() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::with_dir(dir.path());
+        let json = r#"{
+            "settings": {"keepHistory": true, "customNested": 1},
+            "login": {"loggedIn": true, "account": "a@example.com", "pci": "SECRET_TOKEN"},
+            "accountSessionToken": "SECRET_SESSION",
+            "history": {"cursor": 12}
+        }"#;
+        let mut cfg: SettingsV2 = serde_json::from_str(json).expect("test json");
+        cfg.settings.keep_history = false;
+        store.save(&cfg).expect("save");
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(store.settings_path()).expect("read"))
+                .expect("saved json");
+        assert_eq!(saved["login"]["account"], "a@example.com");
+        assert_eq!(saved["login"]["pci"], "SECRET_TOKEN");
+        assert_eq!(saved["accountSessionToken"], "SECRET_SESSION");
+        assert_eq!(saved["history"]["cursor"], 12);
+        assert_eq!(saved["settings"]["keepHistory"], false);
+        assert_eq!(saved["settings"]["customNested"], 1);
+
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains("SECRET_TOKEN"));
+        assert!(!debug.contains("SECRET_SESSION"));
     }
 
     #[test]

@@ -4,14 +4,14 @@
 //! 通过 [`CaptureMessage`] 把整帧或错误交给上层。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::Sample;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::framing::{f32_to_i16, AudioFramer, LinearResampler};
+use super::framing::{f32_to_i16_into, AudioFramer, LinearResampler};
 use crate::error::{BsError, Result};
 use crate::protocol::ws::SAMPLE_RATE_HZ;
 
@@ -142,12 +142,14 @@ fn run_capture(
         channels: config.channels,
     });
 
+    let framer = Arc::new(Mutex::new(AudioFramer::new()));
     let stream = build_stream(
         &device,
         &config,
         sample_format,
         resampler,
         options.gain,
+        Arc::clone(&framer),
         tx.clone(),
     )?;
     stream
@@ -158,6 +160,12 @@ fn run_capture(
         std::thread::sleep(Duration::from_millis(20));
     }
     drop(stream);
+    // 停止采集时把不足一帧的尾音也发出去（最多 159ms），避免最后几个字被截断。
+    if let Ok(mut framer) = framer.lock() {
+        if let Some(tail) = framer.flush() {
+            let _ = tx.send(CaptureMessage::Frame(tail));
+        }
+    }
     Ok(())
 }
 
@@ -185,12 +193,13 @@ fn build_stream(
     sample_format: cpal::SampleFormat,
     resampler: LinearResampler,
     gain: f32,
+    framer: Arc<Mutex<AudioFramer>>,
     tx: UnboundedSender<CaptureMessage>,
 ) -> Result<cpal::Stream> {
     match sample_format {
-        cpal::SampleFormat::F32 => build_typed::<f32>(device, config, resampler, gain, tx),
-        cpal::SampleFormat::I16 => build_typed::<i16>(device, config, resampler, gain, tx),
-        cpal::SampleFormat::U16 => build_typed::<u16>(device, config, resampler, gain, tx),
+        cpal::SampleFormat::F32 => build_typed::<f32>(device, config, resampler, gain, framer, tx),
+        cpal::SampleFormat::I16 => build_typed::<i16>(device, config, resampler, gain, framer, tx),
+        cpal::SampleFormat::U16 => build_typed::<u16>(device, config, resampler, gain, framer, tx),
         other => Err(BsError::Audio(format!("不支持的采样格式: {:?}", other))),
     }
 }
@@ -200,6 +209,7 @@ fn build_typed<T>(
     config: &cpal::StreamConfig,
     resampler: LinearResampler,
     gain: f32,
+    framer: Arc<Mutex<AudioFramer>>,
     tx: UnboundedSender<CaptureMessage>,
 ) -> Result<cpal::Stream>
 where
@@ -208,8 +218,10 @@ where
 {
     let channels = config.channels as usize;
     let mut resampler = resampler;
-    let mut framer = AudioFramer::new();
     let mut scratch: Vec<f32> = Vec::new();
+    let mut mono: Vec<f32> = Vec::new();
+    let mut resampled: Vec<f32> = Vec::new();
+    let mut pcm: Vec<i16> = Vec::new();
     let err_tx = tx.clone();
 
     device
@@ -218,11 +230,18 @@ where
             move |data: &[T], _| {
                 scratch.clear();
                 scratch.extend(data.iter().map(|s| f32::from_sample(*s)));
-                let mono = LinearResampler::downmix_f32(&scratch, channels);
-                let mut resampled = resampler.process(&mono);
+                mono.clear();
+                LinearResampler::downmix_into(&scratch, channels, &mut mono);
+                resampled.clear();
+                resampler.process_into(&mono, &mut resampled);
                 apply_gain(&mut resampled, gain);
-                let pcm = f32_to_i16(&resampled);
-                for frame in framer.push(&pcm) {
+                pcm.clear();
+                f32_to_i16_into(&resampled, &mut pcm);
+                let frames = match framer.lock() {
+                    Ok(mut framer) => framer.push(&pcm),
+                    Err(_) => return,
+                };
+                for frame in frames {
                     if tx.send(CaptureMessage::Frame(frame)).is_err() {
                         return;
                     }

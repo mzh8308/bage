@@ -65,6 +65,7 @@ const SOURCE_KEYS: &[&str] = &[
     "sourceText",
     "transcript",
     "asrText",
+    "rawAsrText",
     "recognizedText",
     "finalText",
     "polishedText",
@@ -78,6 +79,7 @@ const TARGET_KEYS: &[&str] = &[
     "translatedText",
     "targetText",
     "translationText",
+    "resultText",
     "outputText",
     "result",
 ];
@@ -288,7 +290,7 @@ pub fn group_by_day(entries: &[HistoryEntry]) -> Vec<(String, Vec<HistoryEntry>)
     out
 }
 
-/// 日期分组标签：今天 / 昨天 / `M月D日`。
+/// 日期分组标签：今天 / 昨天 / `M月D日`（跨年补年份）。
 pub fn day_label(sort_time_ms: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
     let Some(ts) = Local.timestamp_millis_opt(sort_time_ms).single() else {
@@ -300,6 +302,8 @@ pub fn day_label(sort_time_ms: i64) -> String {
         "今天".to_string()
     } else if Some(date) == today.pred_opt() {
         "昨天".to_string()
+    } else if date.year() != today.year() {
+        format!("{}年{}月{}日", date.year(), date.month(), date.day())
     } else {
         format!("{}月{}日", date.month(), date.day())
     }
@@ -370,6 +374,18 @@ mod tests {
         assert_eq!(entry.display_mode.label(), "翻译");
         assert_eq!(entry.primary, "你好");
         assert!(entry.search_text().contains("hello"));
+    }
+
+    #[test]
+    fn parses_pipeline_translation_item_with_raw_and_result() {
+        let item = r#"{"id":"x","mode":"translate","text":"Hello","rawAsrText":"你好","resultText":"Hello"}"#;
+        let parsed = parse_item(item);
+        assert_eq!(parsed.primary, "你好", "原文应取 rawAsrText");
+        assert_eq!(
+            parsed.secondary.as_deref(),
+            Some("Hello"),
+            "译文应取 resultText"
+        );
     }
 
     #[test]

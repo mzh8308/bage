@@ -48,7 +48,7 @@ impl Root {
 
         // 轮询后台事件（热键 / 听写链路）与托盘事件，在主线程更新状态。
         let events = runtime.events.clone();
-        let tray = Tray::start();
+        let mut tray = Tray::start();
         let overlay_state = Arc::new(Mutex::new(OverlayState::default()));
         let overlay_state_poll = overlay_state.clone();
         cx.spawn(async move |this, cx| loop {
@@ -64,12 +64,20 @@ impl Root {
                 }
                 out
             };
-            let tray_events = tray.poll();
+            let mut tray_events = tray.poll();
+            if tray_events.contains(&TrayEvent::Quit) {
+                // 先卸载托盘图标，再退出事件循环，避免系统托盘残留。
+                tray.shutdown();
+            }
             let overlay_tick = overlay_state_poll
                 .lock()
                 .map(|s| s.recorder.active)
                 .unwrap_or(false);
-            if batch.is_empty() && tray_events.is_empty() && !overlay_tick {
+            // 提示条 3 秒后自动消失：存在提示时也进入主线程更新，过期后重绘去掉提示条。
+            let toast_pending = this
+                .read_with(cx, |root, _| root.model.toast.is_some())
+                .unwrap_or(false);
+            if batch.is_empty() && tray_events.is_empty() && !overlay_tick && !toast_pending {
                 continue;
             }
             let updated = this.update(cx, |root, cx| {
@@ -84,6 +92,9 @@ impl Root {
                 }
                 if overlay_tick {
                     root.refresh_overlay(cx);
+                }
+                if toast_pending && root.model.toast_message().is_none() {
+                    cx.notify();
                 }
             });
             if updated.is_err() {

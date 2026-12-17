@@ -24,8 +24,12 @@ pub struct PipelineConfig {
     pub keep_history: bool,
     /// 听写模式下去掉结尾句号（对应设置 `removeTrailingPeriod`）。
     pub remove_trailing_period: bool,
+    /// 口述时使用大模型润色结果（对应设置 `smartPolish`）；关闭时保留原始转写。
+    pub smart_polish: bool,
     /// 耳语模式：降低采集增益（对应设置 `whisperMode`）。
     pub whisper_mode: bool,
+    /// 划词内容（问答模式作为上下文随起播消息上报）。
+    pub selected_text: Option<String>,
     /// 历史库归属账号（`legacy:<id>` 或云端账号 id）。
     pub account: String,
     /// 历史记录的 mode 字段（原版 `dictate` / `translate` / `ask`）。
@@ -46,7 +50,9 @@ impl Default for PipelineConfig {
             auto_paste: true,
             keep_history: true,
             remove_trailing_period: false,
+            smart_polish: true,
             whisper_mode: false,
+            selected_text: None,
             account: "legacy:local".into(),
             mode_label: "dictate".into(),
             max_duration: Duration::from_secs(120),
@@ -133,6 +139,7 @@ where
         ctx,
         meta,
         config,
+        &mut controller,
         &mut rx,
         &stop,
         &cancelled,
@@ -149,6 +156,15 @@ where
         return Err(BsError::Protocol("未收到任何转写文本".into()));
     }
 
+    let mut paste_error = None;
+    if config.auto_paste {
+        // 先粘贴再写库：写库失败也不影响已经识别出的文本输出。
+        match crate::clipboard::paste_text(&outcome.output).await {
+            Ok(_) => on_update(PipelineUpdate::Pasted),
+            Err(err) => paste_error = Some(err),
+        }
+    }
+
     if config.keep_history {
         if let Some(store) = history {
             let row = build_history_row(&outcome, config);
@@ -158,9 +174,8 @@ where
         }
     }
 
-    if config.auto_paste {
-        crate::clipboard::paste_text(&outcome.output)?;
-        on_update(PipelineUpdate::Pasted);
+    if let Some(err) = paste_error {
+        return Err(err);
     }
 
     Ok(outcome)
@@ -172,6 +187,7 @@ async fn run_session<F>(
     ctx: &SignContext,
     meta: &RequestMeta,
     config: &PipelineConfig,
+    controller: &mut capture::CaptureController,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<CaptureMessage>,
     stop: &Arc<AtomicBool>,
     cancelled: &Arc<AtomicBool>,
@@ -185,7 +201,13 @@ where
     let mut session = RealtimeSession::connect(ticket).await?;
     on_update(PipelineUpdate::Connected);
 
-    let payload = StartPayload::new(config.operation, config.target_language.clone())?;
+    let mut payload = StartPayload::new(config.operation, config.target_language.clone())?;
+    payload.selected_text = config
+        .selected_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(4_000).collect());
     let request_id = session.start_utterance(payload).await?;
     on_update(PipelineUpdate::Started { request_id });
 
@@ -203,6 +225,15 @@ where
         if !audio_ended
             && (stop.load(Ordering::SeqCst) || tokio::time::Instant::now() >= max_deadline)
         {
+            // 先停采集并排空尾部帧（AudioFramer::flush 的不足一帧残音），再通知服务端结束。
+            controller.stop();
+            while let Ok(message) = rx.try_recv() {
+                match message {
+                    CaptureMessage::Frame(frame) => session.send_audio(&frame).await?,
+                    CaptureMessage::Error(err) => return Err(BsError::Audio(err)),
+                    _ => {}
+                }
+            }
             audio_ended = true;
             finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
             on_update(PipelineUpdate::Finalizing);
@@ -281,17 +312,36 @@ where
     }
 
     let _ = session.close().await;
-    outcome.output = outcome
-        .generated
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| outcome.transcript.clone());
+    outcome.output = select_output(
+        &outcome.transcript,
+        outcome.generated.as_deref(),
+        &config.mode_label,
+        config.smart_polish,
+    );
     outcome.output = post_process(
         &outcome.output,
         &config.mode_label,
         config.remove_trailing_period,
     );
     Ok(outcome)
+}
+
+/// 选择最终输出文本：
+/// - 口述且关闭「智能润色」时用原始转写（无转写则仍用生成结果兜底）；
+/// - 其余情况优先润色/翻译结果，无结果时回退转写。
+fn select_output(
+    transcript: &str,
+    generated: Option<&str>,
+    mode_label: &str,
+    smart_polish: bool,
+) -> String {
+    let generated = generated.map(str::trim).filter(|s| !s.is_empty());
+    if mode_label == "dictate" && !smart_polish && !transcript.trim().is_empty() {
+        return transcript.to_string();
+    }
+    generated
+        .map(str::to_string)
+        .unwrap_or_else(|| transcript.to_string())
 }
 
 /// 后处理：去首尾空白；听写模式且开启设置时去掉结尾句号。
@@ -395,6 +445,24 @@ mod tests {
         let row = build_history_row(&outcome, &PipelineConfig::default());
         assert_eq!(row.characters, 4);
         assert!(row.item.contains("只有转写"));
+    }
+
+    #[test]
+    fn select_output_respects_smart_polish() {
+        assert_eq!(
+            select_output("原始转写", Some("润色结果"), "dictate", true),
+            "润色结果"
+        );
+        assert_eq!(
+            select_output("原始转写", Some("润色结果"), "dictate", false),
+            "原始转写"
+        );
+        assert_eq!(select_output("原始转写", None, "dictate", true), "原始转写");
+        assert_eq!(
+            select_output("原始", Some("译文"), "translate", false),
+            "译文"
+        );
+        assert_eq!(select_output("", Some("结果"), "dictate", false), "结果");
     }
 
     #[test]

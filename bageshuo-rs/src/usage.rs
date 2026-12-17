@@ -142,9 +142,14 @@ pub fn longest_streak(entries: &[HistoryEntry]) -> i64 {
     best
 }
 
-/// 把毫秒时长格式化成 `7h33min` / `33min`。
+/// 把毫秒时长格式化成 `7h33min` / `33min` / `42s`。
 pub fn format_duration(ms: i64) -> String {
-    let minutes = ms.max(0) / 60_000;
+    let ms = ms.max(0);
+    if ms < 60_000 {
+        let seconds = ((ms + 999) / 1000).max(1);
+        return format!("{}s", seconds);
+    }
+    let minutes = ms / 60_000;
     let hours = minutes / 60;
     let rest = minutes % 60;
     if hours > 0 {
@@ -249,7 +254,9 @@ mod tests {
 
     #[test]
     fn duration_formatting() {
-        assert_eq!(format_duration(0), "0min");
+        assert_eq!(format_duration(0), "1s");
+        assert_eq!(format_duration(999), "1s");
+        assert_eq!(format_duration(42_000), "42s");
         assert_eq!(format_duration(33 * 60_000), "33min");
         assert_eq!(format_duration((7 * 60 + 33) * 60_000), "7h33min");
     }

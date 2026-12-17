@@ -39,6 +39,8 @@ impl HistoryStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let conn = Connection::open(&path)?;
+        // UI 线程与听写线程会并发访问同一库，等待锁而不是立刻报 SQLITE_BUSY。
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let store = Self { conn, path };
         store.ensure_schema()?;
@@ -82,14 +84,17 @@ impl HistoryStore {
     }
 
     /// 首次写入前备份数据库文件为 `*.bak`（幂等：已存在则不覆盖）。
+    ///
+    /// WAL 模式下直接复制主库会漏掉尚未回写的数据，先做 checkpoint 再复制。
     pub fn backup_before_write(&self) -> Result<Option<PathBuf>> {
-        if !self.path.exists() {
+        if !self.path.exists() || self.path == Path::new(":memory:") {
             return Ok(None);
         }
         let backup = self.path.with_extension("sqlite3.bak");
         if backup.exists() {
             return Ok(Some(backup));
         }
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         std::fs::copy(&self.path, &backup)?;
         Ok(Some(backup))
     }
@@ -151,6 +156,15 @@ impl HistoryStore {
             params![account, id],
         )?;
         Ok(())
+    }
+
+    /// 删除早于 `cutoff_ms` 的全部历史（不限于某页 500 条，供保留策略清理）。
+    pub fn purge_before(&self, cutoff_ms: i64) -> Result<usize> {
+        let removed = self.conn.execute(
+            "DELETE FROM history WHERE sort_time < ?1",
+            params![cutoff_ms],
+        )?;
+        Ok(removed)
     }
 
     /// 清空历史表（保留 schema）。
@@ -303,5 +317,33 @@ mod tests {
             .expect("backup")
             .expect("some backup");
         assert!(bak.exists());
+    }
+
+    #[test]
+    fn purge_before_removes_only_expired_rows() {
+        let s = mem_store();
+        for (i, t) in [100_i64, 200, 300].into_iter().enumerate() {
+            let mut row = demo_history_row("acct");
+            row.id = format!("id-{i}");
+            row.sort_time = t;
+            s.upsert_history(&row).expect("upsert");
+        }
+        assert_eq!(s.purge_before(250).expect("purge"), 2);
+        assert_eq!(s.count().expect("count"), 1);
+    }
+
+    #[test]
+    fn backup_includes_uncheckpointed_wal_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = dir.path().join("wal.sqlite3");
+        let s = HistoryStore::open(&p).expect("open");
+        s.upsert_history(&demo_history_row("acct")).expect("upsert");
+        // 连接仍打开，数据可能只在 -wal 中
+        let bak = s
+            .backup_before_write()
+            .expect("backup")
+            .expect("some backup");
+        let copy = HistoryStore::open_readonly(&bak).expect("open backup");
+        assert_eq!(copy.count().expect("count"), 1);
     }
 }

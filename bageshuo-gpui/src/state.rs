@@ -376,6 +376,7 @@ impl AppModel {
             Ok(store) => {
                 self.store = Some(store);
                 self.reload_history();
+                self.apply_retention();
             }
             Err(err) => {
                 self.load_error = Some(format!("历史库打开失败：{err}"));
@@ -471,31 +472,23 @@ impl AppModel {
         };
         self.settings.settings.history_retention_days = next;
         self.persist_settings();
+        self.apply_retention();
         self.toast(format!("历史保留已设为 {}", self.retention_label()));
     }
 
     /// 批量删除超过保留期的历史（保留策略为永久时不删除）。
+    ///
+    /// 直接按时间条件清理 SQLite 全表，不受界面只展示最近 500 条的限制。
     pub fn apply_retention(&mut self) -> usize {
         let days = self.retention_days();
         if days <= 0 {
             return 0;
         }
         let cutoff = chrono::Local::now().timestamp_millis() - days * 86_400_000;
-        let expired: Vec<(String, String)> = self
-            .entries
-            .iter()
-            .filter(|e| e.sort_time < cutoff)
-            .map(|e| (e.account.clone(), e.id.clone()))
-            .collect();
-        let Some(store) = &self.store else {
-            return 0;
+        let removed = match self.store.as_ref() {
+            Some(store) => store.purge_before(cutoff).unwrap_or(0),
+            None => return 0,
         };
-        let mut removed = 0;
-        for (account, id) in expired {
-            if store.delete_history(&account, &id).is_ok() {
-                removed += 1;
-            }
-        }
         if removed > 0 {
             self.reload_history();
         }
@@ -723,8 +716,11 @@ pub fn open_login_page() -> std::io::Result<()> {
     let url = bageshuo_rs::auth::LOGIN_PAGE_URL;
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW：避免 GUI 子系统下启动 cmd 时闪出黑色控制台窗口。
         std::process::Command::new("cmd")
             .args(["/C", "start", "", url])
+            .creation_flags(0x0800_0000)
             .spawn()
             .map(|_| ())
     }

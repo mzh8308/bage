@@ -24,11 +24,20 @@ pub const ENV_BASE_URL: &str = "BAGESHUO_BASE_URL";
 pub const ENV_TOKEN: &str = "BAGESHUO_TOKEN";
 
 /// 票据接口客户端。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiClient {
     http: reqwest::Client,
     base_url: String,
     token: Option<String>,
+}
+
+impl std::fmt::Debug for ApiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiClient")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 impl ApiClient {
@@ -46,8 +55,13 @@ impl ApiClient {
         let token = token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty());
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| BsError::Config(format!("HTTP 客户端初始化失败: {}", e)))?;
         Ok(Self {
-            http: reqwest::Client::new(),
+            http,
             base_url: base,
             token,
         })
@@ -136,5 +150,14 @@ mod tests {
     fn truncate_keeps_short_text() {
         assert_eq!(truncate("abc", 10), "abc");
         assert_eq!(truncate("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn debug_redacts_token() {
+        let client =
+            ApiClient::new("https://example.com", Some("secret-token".into())).expect("client");
+        let debug = format!("{:?}", client);
+        assert!(!debug.contains("secret-token"));
+        assert!(debug.contains("***"));
     }
 }

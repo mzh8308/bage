@@ -1,12 +1,14 @@
 //! 后台运行时：tokio 运行时 + 全局热键监听，把听写链路的事件转发给 UI 线程。
 //!
 //! UI 线程通过 [`Runtime::events`] 轮询 [`UiEvent`]，不直接接触网络/音频线程。
+//! 听写在常驻工作线程（current-thread 运行时）里串行执行，复用 HTTP 连接池与 SQLite 连接，
+//! 不再每次按下热键都新建线程 / Tokio 运行时 / ApiClient / SQLite。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use bageshuo_rs::api::client::ApiClient;
+use bageshuo_rs::api::client::{ApiClient, DEFAULT_BASE_URL, ENV_BASE_URL, ENV_TOKEN};
 use bageshuo_rs::config::{SettingsStore, SettingsV2};
 use bageshuo_rs::hotkey::{HotkeyAction, HotkeyBindings, HotkeyEvent, HotkeyListener};
 use bageshuo_rs::pipeline::{run_dictation, PipelineConfig, PipelineUpdate};
@@ -33,6 +35,17 @@ struct Active {
     action: HotkeyAction,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+}
+
+/// 串行听写任务（交给常驻工作线程）。
+struct Job {
+    settings_store: SettingsStore,
+    action: HotkeyAction,
+    stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    ui_update: mpsc::Sender<UiEvent>,
+    ui_final: mpsc::Sender<UiEvent>,
+    active: Arc<Mutex<Option<Active>>>,
 }
 
 /// 后台运行时句柄（持有 tokio 运行时与热键监听器生命周期）。
@@ -68,6 +81,35 @@ fn bindings_from_settings(settings: &SettingsV2) -> bageshuo_rs::Result<HotkeyBi
         &pick(&s.translate_hotkeys, &s.translate_hotkey),
         &pick(&s.ask_hotkeys, &s.ask_hotkey),
     )
+}
+
+/// 解析 API 根地址与登录 Token：
+/// 环境变量优先；其次配置里的 `realtimeServerBaseUrl` 与 `accountSessionToken`；最后默认地址。
+fn resolve_api_config(
+    settings: &SettingsV2,
+    env_base: Option<String>,
+    env_token: Option<String>,
+) -> (String, Option<String>) {
+    let env_base = env_base
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let configured_base = settings.settings.realtime_server_base_url.trim();
+    let base = env_base
+        .or_else(|| (!configured_base.is_empty()).then(|| configured_base.to_string()))
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+
+    let env_token = env_token
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let configured_token = settings
+        .extra
+        .0
+        .get("accountSessionToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    (base, env_token.or(configured_token))
 }
 
 fn install_listener(
@@ -123,6 +165,48 @@ impl Runtime {
             }
         };
 
+        // 常驻听写工作线程：拥有自己的 current-thread 运行时，串行消费听写任务。
+        // HistoryStore 内部含 `RefCell`（!Sync），放在独立线程里可以跨任务复用连接。
+        let (job_tx, job_rx) = mpsc::channel::<Job>();
+        let worker = std::thread::Builder::new()
+            .name("bageshuo-dictation".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(err) => {
+                        while let Ok(job) = job_rx.recv() {
+                            finish_job(
+                                &job,
+                                UiEvent::Finished {
+                                    output: None,
+                                    error: Some(format!("听写运行时启动失败：{err}")),
+                                },
+                            );
+                        }
+                        return;
+                    }
+                };
+                let mut state = WorkerState::default();
+                while let Ok(job) = job_rx.recv() {
+                    let outcome = rt.block_on(execute(
+                        &job.settings_store,
+                        &mut state,
+                        job.action,
+                        job.stop.clone(),
+                        job.cancel.clone(),
+                        job.ui_update.clone(),
+                    ));
+                    finish_job(&job, outcome);
+                }
+            });
+        let job_tx = match worker {
+            Ok(_handle) => Some(job_tx),
+            Err(_) => None,
+        };
+
         let (hk_tx, mut hk_rx) = tokio::sync::mpsc::unbounded_channel();
         let (listener, hotkey_error) = install_listener(settings, hk_tx.clone());
 
@@ -149,44 +233,26 @@ impl Runtime {
                         drop(guard);
 
                         let _ = events_for_dispatcher.send(UiEvent::Started { action });
-                        let store = settings_store.clone();
-                        let ui_update = events_for_dispatcher.clone();
-                        let ui_final = events_for_dispatcher.clone();
-                        let active_inner = active_for_dispatcher.clone();
-                        let active_cleanup = active_for_dispatcher.clone();
-                        let ui_spawn_fail = events_for_dispatcher.clone();
-                        // HistoryStore 内部含 `RefCell`（!Sync），因此整段听写在独立线程的
-                        // current-thread 运行时里跑，避免 future 需要 Send。
-                        let spawned = std::thread::Builder::new()
-                            .name("bageshuo-dictation".into())
-                            .spawn(move || {
-                                let outcome = match tokio::runtime::Builder::new_current_thread()
-                                    .enable_all()
-                                    .build()
-                                {
-                                    Ok(rt) => {
-                                        rt.block_on(execute(store, action, stop, cancel, ui_update))
-                                    }
-                                    Err(err) => UiEvent::Finished {
-                                        output: None,
-                                        error: Some(format!("听写运行时启动失败：{err}")),
-                                    },
-                                };
-                                if let Ok(mut guard) = active_inner.lock() {
-                                    if guard.as_ref().map(|a| a.action) == Some(action) {
-                                        *guard = None;
-                                    }
+                        let job = Job {
+                            settings_store: settings_store.clone(),
+                            action,
+                            stop,
+                            cancel,
+                            ui_update: events_for_dispatcher.clone(),
+                            ui_final: events_for_dispatcher.clone(),
+                            active: active_for_dispatcher.clone(),
+                        };
+                        match job_tx.as_ref().and_then(|tx| tx.send(job).ok()) {
+                            Some(()) => {}
+                            None => {
+                                if let Ok(mut guard) = active_for_dispatcher.lock() {
+                                    *guard = None;
                                 }
-                                let _ = ui_final.send(outcome);
-                            });
-                        if spawned.is_err() {
-                            if let Ok(mut guard) = active_cleanup.lock() {
-                                *guard = None;
+                                let _ = events_for_dispatcher.send(UiEvent::Finished {
+                                    output: None,
+                                    error: Some("无法启动听写线程".to_string()),
+                                });
                             }
-                            let _ = ui_spawn_fail.send(UiEvent::Finished {
-                                output: None,
-                                error: Some("无法启动听写线程".to_string()),
-                            });
                         }
                     }
                     HotkeyEvent::Released(action) => {
@@ -236,9 +302,53 @@ impl Runtime {
     }
 }
 
+fn finish_job(job: &Job, outcome: UiEvent) {
+    if let Ok(mut guard) = job.active.lock() {
+        if guard.as_ref().map(|a| a.action) == Some(job.action) {
+            *guard = None;
+        }
+    }
+    let _ = job.ui_final.send(outcome);
+}
+
+/// 听写工作线程内跨任务复用的资源。
+#[derive(Default)]
+struct WorkerState {
+    history: Option<HistoryStore>,
+    client: Option<CachedClient>,
+}
+
+struct CachedClient {
+    base_url: String,
+    token: Option<String>,
+    client: ApiClient,
+}
+
+impl WorkerState {
+    fn client_for(
+        &mut self,
+        base_url: String,
+        token: Option<String>,
+    ) -> bageshuo_rs::Result<ApiClient> {
+        if let Some(cached) = &self.client {
+            if cached.base_url == base_url && cached.token == token {
+                return Ok(cached.client.clone());
+            }
+        }
+        let client = ApiClient::new(base_url.clone(), token.clone())?;
+        self.client = Some(CachedClient {
+            base_url,
+            token,
+            client: client.clone(),
+        });
+        Ok(client)
+    }
+}
+
 /// 执行一次完整听写，返回给 UI 的结束事件。
 async fn execute(
-    settings_store: SettingsStore,
+    settings_store: &SettingsStore,
+    state: &mut WorkerState,
     action: HotkeyAction,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
@@ -250,7 +360,12 @@ async fn execute(
         .unwrap_or_default();
     let s = &settings_v2.settings;
 
-    let client = match ApiClient::from_env() {
+    let (base_url, token) = resolve_api_config(
+        &settings_v2,
+        std::env::var(ENV_BASE_URL).ok(),
+        std::env::var(ENV_TOKEN).ok(),
+    );
+    let client = match state.client_for(base_url, token) {
         Ok(client) => client,
         Err(err) => {
             return UiEvent::Finished {
@@ -271,17 +386,19 @@ async fn execute(
     let mut meta = RequestMeta::pc_default();
     meta.mid = settings_v2.device_id.clone();
 
-    let history = if s.keep_history {
+    if s.keep_history && state.history.is_none() {
         let path = settings_store.history_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        HistoryStore::open(&path).ok()
+        state.history = HistoryStore::open(&path).ok();
+    }
+    let history = if s.keep_history {
+        state.history.as_ref()
     } else {
         None
     };
     let account = history
-        .as_ref()
         .and_then(|h| h.any_account().ok().flatten())
         .unwrap_or_else(|| "legacy:account-local".to_string());
 
@@ -294,13 +411,20 @@ async fn execute(
         ),
         HotkeyAction::Ask => (Operation::Polish, None, "ask"),
     };
+    let selected_text = if matches!(action, HotkeyAction::Ask) {
+        bageshuo_rs::clipboard::capture_selected_text().await
+    } else {
+        None
+    };
     let config = PipelineConfig {
         operation,
         target_language,
         auto_paste: s.auto_paste,
         keep_history: s.keep_history,
         remove_trailing_period: s.remove_trailing_period,
+        smart_polish: s.smart_polish,
         whisper_mode: s.whisper_mode,
+        selected_text,
         account,
         mode_label: mode_label.to_string(),
         max_duration: Duration::from_secs(120),
@@ -318,7 +442,7 @@ async fn execute(
         &ctx,
         &meta,
         &config,
-        history.as_ref(),
+        history,
         stop,
         cancel,
         move |update| {
@@ -336,5 +460,38 @@ async fn execute(
             output: None,
             error: Some(err.to_string()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_api_config_prefers_env_then_settings() {
+        let mut settings = SettingsV2::default();
+        settings.settings.realtime_server_base_url = "https://cfg.example.com".into();
+        settings.extra.0.insert(
+            "accountSessionToken".into(),
+            serde_json::Value::String("cfg-token".into()),
+        );
+
+        let (base, token) = resolve_api_config(&settings, None, None);
+        assert_eq!(base, "https://cfg.example.com");
+        assert_eq!(token.as_deref(), Some("cfg-token"));
+
+        let (base, token) = resolve_api_config(
+            &settings,
+            Some("https://env.example.com".into()),
+            Some("env-token".into()),
+        );
+        assert_eq!(base, "https://env.example.com");
+        assert_eq!(token.as_deref(), Some("env-token"));
+
+        let mut empty = SettingsV2::default();
+        empty.settings.realtime_server_base_url = "  ".into();
+        let (base, token) = resolve_api_config(&empty, Some(" ".into()), None);
+        assert_eq!(base, DEFAULT_BASE_URL);
+        assert!(token.is_none());
     }
 }

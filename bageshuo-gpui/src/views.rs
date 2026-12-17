@@ -419,6 +419,39 @@ fn history_entry_row(
                 .child(icon("icons/trash.svg", 14., t::muted())),
         );
     }
+    row = row.child(
+        div()
+            .id(ElementId::NamedInteger(
+                SharedString::from("copy-row"),
+                idx as u64,
+            ))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(px(24.))
+            .px(px(6.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(t::chip()))
+            .child(t::label("复制", 11.0, FontWeight::NORMAL, t::muted()))
+            .on_click(cx.listener({
+                let mut text = entry.primary.clone();
+                if let Some(secondary) = &entry.secondary {
+                    text.push('\n');
+                    text.push_str(secondary);
+                }
+                move |this: &mut Root, _: &ClickEvent, _, cx| {
+                    if text.is_empty() {
+                        this.model.toast("没有可复制的内容");
+                    } else {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        this.model.toast("已复制到剪贴板");
+                    }
+                    cx.notify();
+                }
+            })),
+    );
     row
 }
 
@@ -541,8 +574,7 @@ fn mode_row(
         .hover(|s| s.bg(t::chip()))
         .on_click(cx.listener(move |this: &mut Root, _: &ClickEvent, _, cx| {
             if credentials_ready {
-                this.model
-                    .toast(format!("{title}：按下快捷键即可开始（录音链路接入后生效）"));
+                this.model.toast(format!("{title}：按下快捷键即可开始"));
             } else {
                 this.model
                     .toast("尚未配置 BAGESHUO_SECRET，无法连接转写服务");
@@ -581,10 +613,10 @@ pub fn home(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         .iter()
         .filter(|e| day_label(e.sort_time) == "今天")
         .count();
-    let polish_keys = hotkey_caps(&model.settings.settings.polish_hotkeys, &["Fn"]);
+    let polish_keys = hotkey_caps(&model.settings.settings.polish_hotkeys, &["Right Alt"]);
     let translate_keys = hotkey_caps(
         &model.settings.settings.translate_hotkeys,
-        &["Fn", "Left Shift"],
+        &["Right Alt", "Shift"],
     );
 
     let mut title_row = div()
@@ -1477,6 +1509,8 @@ fn perm_row(
     icon_path: &'static str,
     title: &'static str,
     desc: &'static str,
+    status: &'static str,
+    hint: &'static str,
     idx: u64,
     cx: &mut Context<Root>,
 ) -> impl IntoElement {
@@ -1524,7 +1558,7 @@ fn perm_row(
                         .py(px(3.))
                         .rounded(px(4.))
                         .bg(t::success_bg())
-                        .child(t::label("已开启", 10.5, FontWeight::NORMAL, t::success())),
+                        .child(t::label(status, 10.5, FontWeight::NORMAL, t::success())),
                 )
                 .child(
                     div()
@@ -1542,9 +1576,8 @@ fn perm_row(
                         .border_color(t::hairline())
                         .cursor_pointer()
                         .hover(|s| s.bg(t::chip()))
-                        .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
-                            this.model
-                                .toast("在 系统设置 > 隐私和安全性 中管理麦克风权限");
+                        .on_click(cx.listener(move |this: &mut Root, _: &ClickEvent, _, cx| {
+                            this.model.toast(hint);
                             cx.notify();
                         }))
                         .child(t::label("管理", 11.5, FontWeight::NORMAL, t::ink2())),
@@ -1866,6 +1899,8 @@ pub fn settings(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             "icons/mic.svg",
             "麦克风",
             "用于录制语音并发送给语音识别服务。",
+            "系统管理",
+            "在 系统设置 > 隐私和安全性 > 麦克风 中允许应用使用麦克风",
             1,
             cx,
         ))
@@ -1874,6 +1909,8 @@ pub fn settings(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             "icons/shield.svg",
             "辅助功能",
             "用于监听全局快捷键，并将结果写入当前输入框。",
+            "系统提供",
+            "全局热键与自动粘贴由系统接口提供，无需额外授权",
             2,
             cx,
         ));

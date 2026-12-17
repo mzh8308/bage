@@ -43,9 +43,14 @@ pub fn show_window(window: &mut gpui::Window) {
         if let Some(hwnd) = hwnd_of(window) {
             unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    SetForegroundWindow, ShowWindow, SW_SHOW,
+                    IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
                 };
-                let _ = ShowWindow(hwnd, SW_SHOW);
+                let cmd = if IsIconic(hwnd).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                };
+                let _ = ShowWindow(hwnd, cmd);
                 let _ = SetForegroundWindow(hwnd);
             }
             return;
@@ -66,11 +71,13 @@ fn hwnd_of(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
     }
 }
 
-/// 托盘句柄：轮询托盘事件，`Drop` 时通知托盘线程退出。
+/// 托盘句柄：轮询托盘事件，退出前调用 [`Tray::shutdown`]（或 `Drop`）卸载图标。
 pub struct Tray {
     enabled: bool,
     #[cfg(windows)]
     thread_id: Option<u32>,
+    #[cfg(windows)]
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Tray {
@@ -93,6 +100,24 @@ impl Tray {
     #[allow(dead_code)]
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// 退出前主动卸载托盘图标并等待托盘线程结束，避免退出后残留图标。
+    pub fn shutdown(&mut self) {
+        self.enabled = false;
+        #[cfg(windows)]
+        {
+            if let Some(thread_id) = self.thread_id.take() {
+                unsafe {
+                    use windows::Win32::Foundation::{LPARAM, WPARAM};
+                    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+                    let _ = PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
     }
 
     /// 取出自上次轮询以来的托盘事件（非阻塞）。
@@ -130,13 +155,7 @@ impl Tray {
 #[cfg(windows)]
 impl Drop for Tray {
     fn drop(&mut self) {
-        if let Some(thread_id) = self.thread_id.take() {
-            unsafe {
-                use windows::Win32::Foundation::{LPARAM, WPARAM};
-                use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
-                let _ = PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
-            }
-        }
+        self.shutdown();
     }
 }
 
@@ -173,21 +192,31 @@ fn start_windows() -> Tray {
                 }
             }
         });
-    if spawned.is_err() {
-        return Tray {
-            enabled: false,
-            thread_id: None,
-        };
-    }
+    let handle = match spawned {
+        Ok(handle) => handle,
+        Err(_) => {
+            return Tray {
+                enabled: false,
+                thread_id: None,
+                handle: None,
+            };
+        }
+    };
     match ready_rx.recv_timeout(Duration::from_secs(3)) {
         Ok(Some(thread_id)) => Tray {
             enabled: true,
             thread_id: Some(thread_id),
+            handle: Some(handle),
         },
-        _ => Tray {
-            enabled: false,
-            thread_id: None,
-        },
+        _ => {
+            // 构建超时：不 join，避免托盘线程异常时卡死启动主流程。
+            drop(handle);
+            Tray {
+                enabled: false,
+                thread_id: None,
+                handle: None,
+            }
+        }
     }
 }
 

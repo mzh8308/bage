@@ -29,18 +29,8 @@ pub struct RealtimeSession {
 impl RealtimeSession {
     /// 用票据中的 `websocketUrl` 建连。仅接受 `ws://` / `wss://`。
     pub async fn connect(ticket: TicketResponse) -> Result<Self> {
-        if ticket.ticket.trim().is_empty() {
-            return Err(BsError::Protocol("票据为空，无法建连".into()));
-        }
-        let url = Url::parse(&ticket.websocket_url)
-            .map_err(|e| BsError::Protocol(format!("websocketUrl 非法: {}", e)))?;
-        if !matches!(url.scheme(), "ws" | "wss") {
-            return Err(BsError::Protocol(format!(
-                "websocketUrl 必须是 ws/wss，实际 {}",
-                url.scheme()
-            )));
-        }
-        let (socket, _) = connect_async(ticket.websocket_url.as_str())
+        let url = session_url(&ticket)?;
+        let (socket, _) = connect_async(url.as_str())
             .await
             .map_err(|e| BsError::Protocol(format!("WebSocket 连接失败: {}", e)))?;
         Ok(Self {
@@ -163,6 +153,29 @@ impl RealtimeSession {
     }
 }
 
+/// 解析并校验票据里的 `websocketUrl`；若地址未自带 `ticket` 参数则补上票据值。
+fn session_url(ticket: &TicketResponse) -> Result<Url> {
+    if ticket.ticket.trim().is_empty() {
+        return Err(BsError::Protocol("票据为空，无法建连".into()));
+    }
+    let mut url = Url::parse(&ticket.websocket_url)
+        .map_err(|e| BsError::Protocol(format!("websocketUrl 非法: {}", e)))?;
+    if !matches!(url.scheme(), "ws" | "wss") {
+        return Err(BsError::Protocol(format!(
+            "websocketUrl 必须是 ws/wss，实际 {}",
+            url.scheme()
+        )));
+    }
+    let has_ticket = url
+        .query_pairs()
+        .any(|(key, _)| key.eq_ignore_ascii_case("ticket"));
+    if !has_ticket {
+        url.query_pairs_mut()
+            .append_pair("ticket", ticket.ticket.trim());
+    }
+    Ok(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +207,21 @@ mod tests {
     async fn rejects_invalid_url() {
         let t = ticket("not a url");
         assert!(RealtimeSession::connect(t).await.is_err());
+    }
+
+    #[test]
+    fn appends_ticket_query_when_missing() {
+        let url = session_url(&ticket("wss://example.com/ws?lang=zh")).expect("url");
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert!(pairs.iter().any(|(k, v)| k == "lang" && v == "zh"));
+        assert!(pairs.iter().any(|(k, v)| k == "ticket" && v == "t"));
+    }
+
+    #[test]
+    fn keeps_existing_ticket_query() {
+        let url = session_url(&ticket("wss://example.com/ws?ticket=already")).expect("url");
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs.iter().filter(|(k, _)| k == "ticket").count(), 1);
+        assert!(pairs.iter().any(|(k, v)| k == "ticket" && v == "already"));
     }
 }

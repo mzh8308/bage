@@ -37,8 +37,8 @@ impl AudioFramer {
         }
         let mut frames = Vec::new();
         while self.pending.len() >= FRAME_SAMPLES {
-            let chunk: Vec<i16> = self.pending.drain(..FRAME_SAMPLES).collect();
-            frames.push(samples_to_pcm16le(&chunk));
+            frames.push(samples_to_pcm16le(&self.pending[..FRAME_SAMPLES]));
+            self.pending.drain(..FRAME_SAMPLES);
         }
         frames
     }
@@ -70,16 +70,55 @@ pub fn samples_to_pcm16le(samples: &[i16]) -> Vec<u8> {
     out
 }
 
+/// 二阶低通滤波器（RBJ Butterworth），用于降采样前的抗混叠。
+#[derive(Debug, Clone)]
+struct LowPass {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl LowPass {
+    fn new(cutoff_hz: f64, sample_rate_hz: f64) -> Self {
+        let w0 = 2.0 * std::f64::consts::PI * cutoff_hz / sample_rate_hz;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 - cos_w0) / 2.0 / a0) as f32,
+            b1: ((1.0 - cos_w0) / a0) as f32,
+            b2: ((1.0 - cos_w0) / 2.0 / a0) as f32,
+            a1: (-2.0 * cos_w0 / a0) as f32,
+            a2: ((1.0 - alpha) / a0) as f32,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
 /// 任意采样率之间的线性插值重采样（单声道 f32）。
 ///
 /// 设备采样率不一定是 16k 的整数倍（如 44100），因此不能只靠整数倍抽取。
+/// 降采样时先经二阶低通（截止为输出奈奎斯特的 80%），避免高频混叠到语音带内。
 #[derive(Debug, Clone)]
 pub struct LinearResampler {
     from_rate: u32,
     to_rate: u32,
     step: f64,
     pos: f64,
-    last: f32,
+    low_pass: Option<LowPass>,
 }
 
 impl LinearResampler {
@@ -87,12 +126,19 @@ impl LinearResampler {
         if from_rate == 0 || to_rate == 0 {
             return Err(BsError::Audio("采样率必须 > 0".into()));
         }
+        let step = from_rate as f64 / to_rate as f64;
+        let low_pass = if from_rate > to_rate {
+            let cutoff = 0.4 * to_rate as f64;
+            Some(LowPass::new(cutoff, from_rate as f64))
+        } else {
+            None
+        };
         Ok(Self {
             from_rate,
             to_rate,
-            step: from_rate as f64 / to_rate as f64,
+            step,
             pos: 0.0,
-            last: 0.0,
+            low_pass,
         })
     }
 
@@ -111,39 +157,68 @@ impl LinearResampler {
 
     /// 处理一段输入，返回重采样后的输出。
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.process_into(input, &mut out);
+        out
+    }
+
+    /// 处理一段输入，把结果追加进 `out`（复用调用方缓冲，避免回调里反复分配）。
+    pub fn process_into(&mut self, input: &[f32], out: &mut Vec<f32>) {
         if input.is_empty() {
-            return Vec::new();
+            return;
         }
         if self.is_identity() {
-            self.last = *input.last().unwrap_or(&self.last);
-            return input.to_vec();
+            out.extend_from_slice(input);
+            return;
         }
+        out.reserve((input.len() as f64 / self.step).ceil() as usize + 1);
         let len = input.len();
-        let mut out = Vec::with_capacity((len as f64 / self.step).ceil() as usize + 1);
-        while self.pos < len as f64 {
-            if self.pos < 0.0 {
-                self.pos += self.step;
-                continue;
+        if let Some(lp) = self.low_pass.as_mut() {
+            // 降采样：先过滤再抽取。插值需要相邻样本，过滤后的副本只在此分支使用。
+            let mut filtered = Vec::with_capacity(len);
+            for &sample in input {
+                filtered.push(lp.process(sample));
             }
-            let idx = self.pos.floor() as usize;
-            let frac = (self.pos - idx as f64) as f32;
-            let s0 = input[idx];
-            let s1 = if idx + 1 < len { input[idx + 1] } else { s0 };
-            out.push(s0 + (s1 - s0) * frac);
-            self.pos += self.step;
+            while self.pos < len as f64 {
+                let idx = self.pos.floor() as usize;
+                let frac = (self.pos - idx as f64) as f32;
+                let s0 = filtered[idx];
+                let s1 = if idx + 1 < len { filtered[idx + 1] } else { s0 };
+                out.push(s0 + (s1 - s0) * frac);
+                self.pos += self.step;
+            }
+        } else {
+            while self.pos < len as f64 {
+                if self.pos < 0.0 {
+                    self.pos += self.step;
+                    continue;
+                }
+                let idx = self.pos.floor() as usize;
+                let frac = (self.pos - idx as f64) as f32;
+                let s0 = input[idx];
+                let s1 = if idx + 1 < len { input[idx + 1] } else { s0 };
+                out.push(s0 + (s1 - s0) * frac);
+                self.pos += self.step;
+            }
         }
         self.pos -= len as f64;
-        self.last = *input.last().unwrap_or(&self.last);
-        out
     }
 
     /// 交错多声道 → 单声道平均值。
     pub fn downmix_f32(input: &[f32], channels: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        Self::downmix_into(input, channels, &mut out);
+        out
+    }
+
+    /// 交错多声道 → 单声道平均值，写入调用方复用的 `out`。
+    pub fn downmix_into(input: &[f32], channels: usize, out: &mut Vec<f32>) {
         if channels <= 1 {
-            return input.to_vec();
+            out.extend_from_slice(input);
+            return;
         }
         let frames = input.len() / channels;
-        let mut out = Vec::with_capacity(frames);
+        out.reserve(frames);
         for frame in 0..frames {
             let base = frame * channels;
             let mut sum = 0.0f32;
@@ -152,23 +227,27 @@ impl LinearResampler {
             }
             out.push(sum / channels as f32);
         }
-        out
     }
 }
 
 /// f32 [-1,1] → i16，做饱和裁剪防溢出。
 pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
-    samples
-        .iter()
-        .map(|s| {
-            let clamped = if s.is_finite() {
-                s.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            (clamped * i16::MAX as f32) as i16
-        })
-        .collect()
+    let mut out = Vec::with_capacity(samples.len());
+    f32_to_i16_into(samples, &mut out);
+    out
+}
+
+/// f32 → i16，写入调用方复用的 `out`。
+pub fn f32_to_i16_into(samples: &[f32], out: &mut Vec<i16>) {
+    out.reserve(samples.len());
+    for s in samples {
+        let clamped = if s.is_finite() {
+            s.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        out.push((clamped * i16::MAX as f32) as i16);
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +318,40 @@ mod tests {
     fn resampler_rejects_zero_rate() {
         assert!(LinearResampler::new(0, 16_000).is_err());
         assert!(LinearResampler::new(16_000, 0).is_err());
+    }
+
+    #[test]
+    fn resampler_downsampling_attenuates_aliasing_tone() {
+        // 48k 输入的 12kHz 正弦在 16k 输出中会混叠到 4kHz，低通应显著衰减它。
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| (2.0 * std::f32::consts::PI * 12_000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let mut r = LinearResampler::new(48_000, 16_000).expect("resampler");
+        let out = r.process(&input);
+        // 跳过滤波器起振段
+        let tail = &out[200..];
+        let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+        assert!(rms < 0.35, "混叠抑制不足，rms={}", rms);
+    }
+
+    #[test]
+    fn resampler_downsampling_keeps_voice_band_tone() {
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| (2.0 * std::f32::consts::PI * 1_000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let mut r = LinearResampler::new(48_000, 16_000).expect("resampler");
+        let out = r.process(&input);
+        let tail = &out[200..];
+        let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+        assert!(rms > 0.6, "语音带信号被过度衰减，rms={}", rms);
+    }
+
+    #[test]
+    fn process_into_reuses_buffer() {
+        let mut r = LinearResampler::new(16_000, 16_000).expect("resampler");
+        let mut out = Vec::new();
+        r.process_into(&[0.1, 0.2], &mut out);
+        assert_eq!(out, vec![0.1, 0.2]);
     }
 
     #[test]

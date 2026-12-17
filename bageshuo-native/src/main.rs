@@ -85,10 +85,6 @@ fn include_dir(path: &str) -> Option<(&'static str, &'static [u8])> {
         "text/javascript; charset=utf-8",
         "assets/DesktopPetWindow-BaX_ZCKz.js"
     );
-    asset!(
-        "text/javascript; charset=utf-8",
-        "assets/useTargetLanguageOptions-DAzzb1qY.js"
-    );
     // CSS
     asset!("text/css; charset=utf-8", "assets/index-Bbx0C2fF.css");
     asset!("text/css; charset=utf-8", "assets/App-BRyTUWxO.css");

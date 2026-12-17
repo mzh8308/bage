@@ -15,9 +15,12 @@
 pub mod api;
 pub mod app;
 pub mod audio;
+pub mod clipboard;
 pub mod config;
 pub mod error;
+pub mod hotkey;
 pub mod ipc;
+pub mod pipeline;
 pub mod protocol;
 pub mod realtime;
 pub mod store;

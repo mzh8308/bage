@@ -1,0 +1,357 @@
+//! 听写主链路（P2）：取票 → 建连 → 采集推流 → 收事件 → 结束 → 落历史 → 自动粘贴。
+//!
+//! 平台无关；采集由 [`crate::audio::capture`] 提供，粘贴由 [`crate::clipboard`] 提供。
+//! 上层（GPUI/托盘）只负责触发与展示，不重复实现协议时序。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::api::client::ApiClient;
+use crate::audio::capture::{self, CaptureMessage, CaptureOptions};
+use crate::error::{BsError, Result};
+use crate::protocol::ticket::{RequestMeta, SignContext};
+use crate::protocol::ws::{Operation, ServerEvent, StartPayload};
+use crate::realtime::RealtimeSession;
+use crate::store::{HistoryRow, HistoryStore};
+
+/// 一次听写的运行参数。
+#[derive(Debug, Clone)]
+pub struct PipelineConfig {
+    pub operation: Operation,
+    pub target_language: Option<String>,
+    pub auto_paste: bool,
+    pub keep_history: bool,
+    /// 历史库归属账号（`legacy:<id>` 或云端账号 id）。
+    pub account: String,
+    /// 历史记录的 mode 字段（原版 `dictate` / `translate` / `ask`）。
+    pub mode_label: String,
+    /// 单次录音上限，超时自动结束。
+    pub max_duration: Duration,
+    /// `utterance.end` 之后等待终态的上限。
+    pub finalize_timeout: Duration,
+    /// 指定输入设备名子串；`None` 用系统默认。
+    pub device_name: Option<String>,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        Self {
+            operation: Operation::Polish,
+            target_language: None,
+            auto_paste: true,
+            keep_history: true,
+            account: "legacy:local".into(),
+            mode_label: "dictate".into(),
+            max_duration: Duration::from_secs(120),
+            finalize_timeout: Duration::from_secs(8),
+            device_name: None,
+        }
+    }
+}
+
+/// 链路进度回调事件（供 UI 渲染浮层/实时字幕）。
+#[derive(Debug, Clone)]
+pub enum PipelineUpdate {
+    Capturing {
+        device: String,
+        sample_rate: u32,
+        channels: u16,
+    },
+    Connected,
+    Started {
+        request_id: String,
+    },
+    Partial {
+        text: String,
+    },
+    Final {
+        text: String,
+    },
+    /// 服务端给出的润色/翻译结果。
+    Generated {
+        text: String,
+    },
+    Finalizing,
+    Pasted,
+    HistorySaved {
+        id: String,
+    },
+}
+
+/// 一次听写的结果。
+#[derive(Debug, Clone, Default)]
+pub struct DictationOutcome {
+    /// 原始转写（`transcript.final`）。
+    pub transcript: String,
+    /// 润色/翻译结果（`generation.completed`，若有）。
+    pub generated: Option<String>,
+    /// 最终写回剪贴板/输入框的文本。
+    pub output: String,
+    pub history_id: Option<String>,
+    pub utterances: usize,
+    pub duration_ms: i64,
+}
+
+/// 执行一次完整听写。`cancelled` 置位可提前结束（托盘/热键再次触发）。
+pub async fn run_dictation<F>(
+    client: &ApiClient,
+    ctx: &SignContext,
+    meta: &RequestMeta,
+    config: &PipelineConfig,
+    history: Option<&HistoryStore>,
+    cancelled: Arc<AtomicBool>,
+    mut on_update: F,
+) -> Result<DictationOutcome>
+where
+    F: FnMut(PipelineUpdate),
+{
+    let started_at = std::time::Instant::now();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut controller = capture::spawn(
+        CaptureOptions {
+            device_name: config.device_name.clone(),
+            target_rate: crate::protocol::ws::SAMPLE_RATE_HZ,
+        },
+        tx,
+    )?;
+
+    let result = run_session(
+        client,
+        ctx,
+        meta,
+        config,
+        &mut rx,
+        &cancelled,
+        &mut on_update,
+    )
+    .await;
+
+    controller.stop();
+
+    let mut outcome = result?;
+    outcome.duration_ms = started_at.elapsed().as_millis() as i64;
+
+    if outcome.output.is_empty() {
+        return Err(BsError::Protocol("未收到任何转写文本".into()));
+    }
+
+    if config.keep_history {
+        if let Some(store) = history {
+            let row = build_history_row(&outcome, config);
+            store.upsert_history(&row)?;
+            on_update(PipelineUpdate::HistorySaved { id: row.id.clone() });
+            outcome.history_id = Some(row.id);
+        }
+    }
+
+    if config.auto_paste {
+        crate::clipboard::paste_text(&outcome.output)?;
+        on_update(PipelineUpdate::Pasted);
+    }
+
+    Ok(outcome)
+}
+
+async fn run_session<F>(
+    client: &ApiClient,
+    ctx: &SignContext,
+    meta: &RequestMeta,
+    config: &PipelineConfig,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<CaptureMessage>,
+    cancelled: &Arc<AtomicBool>,
+    on_update: &mut F,
+) -> Result<DictationOutcome>
+where
+    F: FnMut(PipelineUpdate),
+{
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let ticket = client.fetch_ticket(ctx, meta, now_ms).await?;
+    let mut session = RealtimeSession::connect(ticket).await?;
+    on_update(PipelineUpdate::Connected);
+
+    let payload = StartPayload::new(config.operation, config.target_language.clone())?;
+    let request_id = session.start_utterance(payload).await?;
+    on_update(PipelineUpdate::Started { request_id });
+
+    let mut outcome = DictationOutcome::default();
+    let mut audio_ended = false;
+    let mut finalize_deadline: Option<tokio::time::Instant> = None;
+    let max_deadline = tokio::time::Instant::now() + config.max_duration;
+
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            let _ = session.cancel_utterance().await;
+            let _ = session.close().await;
+            return Err(BsError::Protocol("听写已取消".into()));
+        }
+        if tokio::time::Instant::now() >= max_deadline && !audio_ended {
+            audio_ended = true;
+            finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
+            on_update(PipelineUpdate::Finalizing);
+            session.end_utterance().await?;
+            continue;
+        }
+
+        tokio::select! {
+            biased;
+            message = rx.recv(), if !audio_ended => {
+                match message {
+                    Some(CaptureMessage::Started { device, sample_rate, channels }) => {
+                        on_update(PipelineUpdate::Capturing { device, sample_rate, channels });
+                    }
+                    Some(CaptureMessage::Frame(frame)) => {
+                        session.send_audio(&frame).await?;
+                    }
+                    Some(CaptureMessage::Error(err)) => {
+                        return Err(BsError::Audio(err));
+                    }
+                    None => {
+                        // 采集线程结束：主动收尾
+                        if !audio_ended {
+                            audio_ended = true;
+                            finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
+                            on_update(PipelineUpdate::Finalizing);
+                            session.end_utterance().await?;
+                        }
+                    }
+                }
+            }
+            event = session.next_event() => {
+                match event? {
+                    Some(ServerEvent::TranscriptPartial { full_text, .. }) => {
+                        on_update(PipelineUpdate::Partial { text: full_text });
+                    }
+                    Some(ServerEvent::TranscriptFinal { text, .. }) => {
+                        outcome.utterances += 1;
+                        outcome.transcript = text.clone();
+                        on_update(PipelineUpdate::Final { text });
+                        if !audio_ended {
+                            audio_ended = true;
+                            finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
+                            on_update(PipelineUpdate::Finalizing);
+                            session.end_utterance().await?;
+                        } else if outcome.generated.is_none() {
+                            break;
+                        }
+                    }
+                    Some(ServerEvent::GenerationCompleted { result_text, .. }) => {
+                        outcome.generated = Some(result_text.clone());
+                        on_update(PipelineUpdate::Generated { text: result_text });
+                        break;
+                    }
+                    Some(ServerEvent::GenerationFailed { code, .. }) => {
+                        return Err(BsError::Protocol(format!("润色/翻译失败: {}", code)));
+                    }
+                    Some(ServerEvent::Error { code, message, .. }) => {
+                        return Err(BsError::Protocol(format!("服务端错误 {}: {}", code, message)));
+                    }
+                    Some(_) => {}
+                    None => {
+                        // 连接关闭：有转写内容就按当前结果返回
+                        break;
+                    }
+                }
+            }
+            _ = async {
+                match finalize_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                break;
+            }
+        }
+    }
+
+    let _ = session.close().await;
+    outcome.output = outcome
+        .generated
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| outcome.transcript.clone());
+    outcome.output = post_process(&outcome.output, &config.mode_label);
+    Ok(outcome)
+}
+
+/// 后处理：去首尾空白；听写模式按原版设置去掉结尾句号。
+fn post_process(text: &str, mode_label: &str) -> String {
+    let trimmed = text.trim();
+    if mode_label == "dictate" {
+        return trimmed.trim_end_matches(['.', '。']).trim_end().to_string();
+    }
+    trimmed.to_string()
+}
+
+fn build_history_row(outcome: &DictationOutcome, config: &PipelineConfig) -> HistoryRow {
+    let id = uuid::Uuid::new_v4().to_string();
+    let item = serde_json::json!({
+        "id": id,
+        "mode": config.mode_label,
+        "text": outcome.output,
+        "rawAsrText": outcome.transcript,
+        "resultText": outcome.generated,
+    });
+    HistoryRow {
+        account: config.account.clone(),
+        id,
+        sort_time: chrono::Utc::now().timestamp_millis(),
+        mode: config.mode_label.clone(),
+        characters: outcome.output.chars().count() as i64,
+        duration_ms: Some(outcome.duration_ms),
+        utterance_id: None,
+        audio_file: None,
+        item: item.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_sane() {
+        let c = PipelineConfig::default();
+        assert_eq!(c.max_duration, Duration::from_secs(120));
+        assert!(c.auto_paste && c.keep_history);
+        assert_eq!(c.mode_label, "dictate");
+    }
+
+    #[test]
+    fn post_process_strips_dicate_period() {
+        assert_eq!(post_process("你好。", "dictate"), "你好");
+        assert_eq!(post_process(" 你好. ", "dictate"), "你好");
+        assert_eq!(post_process("你好。", "translate"), "你好。");
+    }
+
+    #[test]
+    fn history_row_uses_output_and_counts_chars() {
+        let outcome = DictationOutcome {
+            transcript: "原始".into(),
+            generated: Some("润色后".into()),
+            output: "润色后".into(),
+            duration_ms: 1234,
+            ..Default::default()
+        };
+        let mut config = PipelineConfig::default();
+        config.account = "legacy:test".into();
+        let row = build_history_row(&outcome, &config);
+        assert_eq!(row.characters, 3);
+        assert_eq!(row.mode, "dictate");
+        assert_eq!(row.duration_ms, Some(1234));
+        assert!(row.item.contains("润色后"));
+        assert!(row.item.contains("原始"));
+    }
+
+    #[test]
+    fn history_row_stores_text_even_without_generation() {
+        let outcome = DictationOutcome {
+            transcript: "只有转写".into(),
+            output: "只有转写".into(),
+            ..Default::default()
+        };
+        let row = build_history_row(&outcome, &PipelineConfig::default());
+        assert_eq!(row.characters, 4);
+        assert!(row.item.contains("只有转写"));
+    }
+}

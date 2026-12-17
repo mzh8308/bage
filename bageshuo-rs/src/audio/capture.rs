@@ -4,12 +4,12 @@
 //! 通过 [`CaptureMessage`] 把整帧或错误交给上层。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::Sample;
+use tokio::sync::mpsc::UnboundedSender;
 
 use super::framing::{f32_to_i16, AudioFramer, LinearResampler};
 use crate::error::{BsError, Result};
@@ -76,7 +76,10 @@ impl Drop for CaptureController {
 }
 
 /// 在独立线程启动采集。错误通过 [`CaptureMessage::Error`] 回传。
-pub fn spawn(options: CaptureOptions, tx: Sender<CaptureMessage>) -> Result<CaptureController> {
+pub fn spawn(
+    options: CaptureOptions,
+    tx: UnboundedSender<CaptureMessage>,
+) -> Result<CaptureController> {
     if options.target_rate != SAMPLE_RATE_HZ {
         return Err(BsError::Audio(format!(
             "协议固定 {}Hz，不支持 {}",
@@ -102,7 +105,7 @@ pub fn spawn(options: CaptureOptions, tx: Sender<CaptureMessage>) -> Result<Capt
 
 fn run_capture(
     options: CaptureOptions,
-    tx: Sender<CaptureMessage>,
+    tx: UnboundedSender<CaptureMessage>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let host = cpal::default_host();
@@ -161,7 +164,7 @@ fn build_stream(
     config: &cpal::StreamConfig,
     sample_format: cpal::SampleFormat,
     resampler: LinearResampler,
-    tx: Sender<CaptureMessage>,
+    tx: UnboundedSender<CaptureMessage>,
 ) -> Result<cpal::Stream> {
     match sample_format {
         cpal::SampleFormat::F32 => build_typed::<f32>(device, config, resampler, tx),
@@ -175,7 +178,7 @@ fn build_typed<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     resampler: LinearResampler,
-    tx: Sender<CaptureMessage>,
+    tx: UnboundedSender<CaptureMessage>,
 ) -> Result<cpal::Stream>
 where
     T: cpal::SizedSample,
@@ -225,7 +228,7 @@ mod tests {
 
     #[test]
     fn rejects_non_protocol_rate() {
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let opts = CaptureOptions {
             device_name: None,
             target_rate: 44_100,

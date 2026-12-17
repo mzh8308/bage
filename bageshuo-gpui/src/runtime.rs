@@ -299,6 +299,8 @@ async fn execute(
         target_language,
         auto_paste: s.auto_paste,
         keep_history: s.keep_history,
+        remove_trailing_period: s.remove_trailing_period,
+        whisper_mode: s.whisper_mode,
         account,
         mode_label: mode_label.to_string(),
         max_duration: Duration::from_secs(120),

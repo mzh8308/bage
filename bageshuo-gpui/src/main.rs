@@ -129,6 +129,7 @@ impl Root {
                 if let Ok(mut state) = self.overlay_state.lock() {
                     state.recorder = self.model.recorder.clone();
                     state.action_label = label.to_string();
+                    state.show_partial = self.model.settings.settings.show_live_transcript;
                 }
                 self.show_overlay(cx);
                 self.refresh_overlay(cx);

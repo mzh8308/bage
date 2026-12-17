@@ -189,6 +189,38 @@ pub struct HotkeyRecording {
     pub append: bool,
 }
 
+/// 同步系统开机自启项（Windows 写 `HKCU\...\Run`；其他平台无操作）。
+pub fn sync_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const VALUE: &str = "BageShuo";
+        let mut cmd = std::process::Command::new("reg");
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| format!("无法定位可执行文件：{e}"))?;
+            let value = format!("\"{}\"", exe.to_string_lossy());
+            cmd.args([
+                "add", RUN_KEY, "/v", VALUE, "/t", "REG_SZ", "/d", &value, "/f",
+            ]);
+        } else {
+            cmd.args(["delete", RUN_KEY, "/v", VALUE, "/f"]);
+        }
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("无法写入开机自启项：{e}"))?;
+        if enabled && !status.success() {
+            return Err(format!("写入开机自启项失败（退出码 {:?}）", status.code()));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+    Ok(())
+}
+
 /// 应用模型。
 pub struct AppModel {
     pub page: Page,
@@ -535,6 +567,14 @@ impl AppModel {
                 Toggle::LaunchAtStartup => s.launch_at_startup = next,
                 Toggle::DesktopPet => s.desktop_pet_enabled = next,
                 Toggle::TestMode => s.test_mode_enabled = next,
+            }
+        }
+        if matches!(toggle, Toggle::LaunchAtStartup) {
+            if let Err(err) = sync_autostart(next) {
+                self.settings.settings.launch_at_startup = !next;
+                self.persist_settings();
+                self.toast(err);
+                return;
             }
         }
         self.persist_settings();

@@ -22,6 +22,10 @@ pub struct PipelineConfig {
     pub target_language: Option<String>,
     pub auto_paste: bool,
     pub keep_history: bool,
+    /// 听写模式下去掉结尾句号（对应设置 `removeTrailingPeriod`）。
+    pub remove_trailing_period: bool,
+    /// 耳语模式：降低采集增益（对应设置 `whisperMode`）。
+    pub whisper_mode: bool,
     /// 历史库归属账号（`legacy:<id>` 或云端账号 id）。
     pub account: String,
     /// 历史记录的 mode 字段（原版 `dictate` / `translate` / `ask`）。
@@ -41,6 +45,8 @@ impl Default for PipelineConfig {
             target_language: None,
             auto_paste: true,
             keep_history: true,
+            remove_trailing_period: false,
+            whisper_mode: false,
             account: "legacy:local".into(),
             mode_label: "dictate".into(),
             max_duration: Duration::from_secs(120),
@@ -116,6 +122,7 @@ where
         CaptureOptions {
             device_name: config.device_name.clone(),
             target_rate: crate::protocol::ws::SAMPLE_RATE_HZ,
+            gain: if config.whisper_mode { 0.5 } else { 1.0 },
         },
         tx,
     )?;
@@ -278,14 +285,18 @@ where
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| outcome.transcript.clone());
-    outcome.output = post_process(&outcome.output, &config.mode_label);
+    outcome.output = post_process(
+        &outcome.output,
+        &config.mode_label,
+        config.remove_trailing_period,
+    );
     Ok(outcome)
 }
 
-/// 后处理：去首尾空白；听写模式按原版设置去掉结尾句号。
-fn post_process(text: &str, mode_label: &str) -> String {
+/// 后处理：去首尾空白；听写模式且开启设置时去掉结尾句号。
+fn post_process(text: &str, mode_label: &str, remove_trailing_period: bool) -> String {
     let trimmed = text.trim();
-    if mode_label == "dictate" {
+    if mode_label == "dictate" && remove_trailing_period {
         return trimmed.trim_end_matches(['.', '。']).trim_end().to_string();
     }
     trimmed.to_string()
@@ -326,10 +337,12 @@ mod tests {
     }
 
     #[test]
-    fn post_process_strips_dicate_period() {
-        assert_eq!(post_process("你好。", "dictate"), "你好");
-        assert_eq!(post_process(" 你好. ", "dictate"), "你好");
-        assert_eq!(post_process("你好。", "translate"), "你好。");
+    fn post_process_respects_trailing_period_setting() {
+        assert_eq!(post_process("你好。", "dictate", true), "你好");
+        assert_eq!(post_process(" 你好. ", "dictate", true), "你好");
+        assert_eq!(post_process("你好。", "dictate", false), "你好。");
+        assert_eq!(post_process(" 你好. ", "dictate", false), "你好.");
+        assert_eq!(post_process("你好。", "translate", true), "你好。");
     }
 
     #[test]

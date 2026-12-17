@@ -37,6 +37,8 @@ pub struct CaptureOptions {
     pub device_name: Option<String>,
     /// 输出采样率（协议固定 16000）。
     pub target_rate: u32,
+    /// 输入增益系数（耳语模式取 0.5，正常为 1.0）。
+    pub gain: f32,
 }
 
 impl Default for CaptureOptions {
@@ -44,7 +46,18 @@ impl Default for CaptureOptions {
         Self {
             device_name: None,
             target_rate: SAMPLE_RATE_HZ,
+            gain: 1.0,
         }
+    }
+}
+
+/// 按增益缩放样本（防御性忽略非正/非有限增益）。
+fn apply_gain(samples: &mut [f32], gain: f32) {
+    if !gain.is_finite() || gain <= 0.0 || (gain - 1.0).abs() < f32::EPSILON {
+        return;
+    }
+    for sample in samples.iter_mut() {
+        *sample *= gain;
     }
 }
 
@@ -129,7 +142,14 @@ fn run_capture(
         channels: config.channels,
     });
 
-    let stream = build_stream(&device, &config, sample_format, resampler, tx.clone())?;
+    let stream = build_stream(
+        &device,
+        &config,
+        sample_format,
+        resampler,
+        options.gain,
+        tx.clone(),
+    )?;
     stream
         .play()
         .map_err(|e| BsError::Audio(format!("启动采集失败: {}", e)))?;
@@ -164,12 +184,13 @@ fn build_stream(
     config: &cpal::StreamConfig,
     sample_format: cpal::SampleFormat,
     resampler: LinearResampler,
+    gain: f32,
     tx: UnboundedSender<CaptureMessage>,
 ) -> Result<cpal::Stream> {
     match sample_format {
-        cpal::SampleFormat::F32 => build_typed::<f32>(device, config, resampler, tx),
-        cpal::SampleFormat::I16 => build_typed::<i16>(device, config, resampler, tx),
-        cpal::SampleFormat::U16 => build_typed::<u16>(device, config, resampler, tx),
+        cpal::SampleFormat::F32 => build_typed::<f32>(device, config, resampler, gain, tx),
+        cpal::SampleFormat::I16 => build_typed::<i16>(device, config, resampler, gain, tx),
+        cpal::SampleFormat::U16 => build_typed::<u16>(device, config, resampler, gain, tx),
         other => Err(BsError::Audio(format!("不支持的采样格式: {:?}", other))),
     }
 }
@@ -178,6 +199,7 @@ fn build_typed<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     resampler: LinearResampler,
+    gain: f32,
     tx: UnboundedSender<CaptureMessage>,
 ) -> Result<cpal::Stream>
 where
@@ -197,7 +219,8 @@ where
                 scratch.clear();
                 scratch.extend(data.iter().map(|s| f32::from_sample(*s)));
                 let mono = LinearResampler::downmix_f32(&scratch, channels);
-                let resampled = resampler.process(&mono);
+                let mut resampled = resampler.process(&mono);
+                apply_gain(&mut resampled, gain);
                 let pcm = f32_to_i16(&resampled);
                 for frame in framer.push(&pcm) {
                     if tx.send(CaptureMessage::Frame(frame)).is_err() {
@@ -232,8 +255,21 @@ mod tests {
         let opts = CaptureOptions {
             device_name: None,
             target_rate: 44_100,
+            gain: 1.0,
         };
         assert!(spawn(opts, tx).is_err());
+    }
+
+    #[test]
+    fn apply_gain_scales_and_ignores_invalid() {
+        let mut samples = [0.4_f32, -0.8, 1.0];
+        apply_gain(&mut samples, 0.5);
+        assert!((samples[0] - 0.2).abs() < 1e-6);
+        assert!((samples[1] + 0.4).abs() < 1e-6);
+        assert!((samples[2] - 0.5).abs() < 1e-6);
+        let mut untouched = [0.4_f32];
+        apply_gain(&mut untouched, f32::NAN);
+        assert_eq!(untouched[0], 0.4);
     }
 
     #[test]

@@ -1,0 +1,664 @@
+//! 应用状态：页面、筛选、设置与历史数据的读写入口。
+//!
+//! 所有磁盘访问都在本模块内完成，视图层只消费内存数据；
+//! 任何读失败都降级为空列表 + 错误提示，不 panic。
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use bageshuo_rs::config::{SettingsStore, SettingsV2};
+use bageshuo_rs::history::{DisplayMode, HistoryEntry};
+use bageshuo_rs::store::HistoryStore;
+use bageshuo_rs::usage::{self, DayCount, UsageSummary};
+
+/// 主导航页面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    History,
+    Usage,
+    Vocabulary,
+    Settings,
+}
+
+impl Page {
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Home => "首页",
+            Page::History => "历史",
+            Page::Usage => "使用情况",
+            Page::Vocabulary => "词典",
+            Page::Settings => "设置",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Page::Home => "icons/mic.svg",
+            Page::History => "icons/clock.svg",
+            Page::Usage => "icons/gauge.svg",
+            Page::Vocabulary => "icons/book.svg",
+            Page::Settings => "icons/gear.svg",
+        }
+    }
+}
+
+/// 列表筛选。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Dictate,
+    Translate,
+}
+
+impl Filter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::All => "全部",
+            Filter::Dictate => "口述",
+            Filter::Translate => "翻译",
+        }
+    }
+
+    pub fn matches(self, mode: DisplayMode) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Dictate => mode == DisplayMode::Dictate,
+            Filter::Translate => mode == DisplayMode::Translate,
+        }
+    }
+}
+
+/// 词典筛选。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VocabFilter {
+    All,
+    Manual,
+    Auto,
+}
+
+impl VocabFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            VocabFilter::All => "全部",
+            VocabFilter::Manual => "手动添加",
+            VocabFilter::Auto => "自动识别",
+        }
+    }
+
+    pub const ALL: [VocabFilter; 3] = [VocabFilter::All, VocabFilter::Manual, VocabFilter::Auto];
+}
+
+/// 设置页可切换的开关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggle {
+    AutoPaste,
+    KeepHistory,
+    RemoveTrailingPeriod,
+    SmartPolish,
+    InteractionSounds,
+    WhisperMode,
+    ShowLiveTranscript,
+    LaunchAtStartup,
+    DesktopPet,
+    TestMode,
+}
+
+impl Toggle {
+    pub const ALL: [Toggle; 10] = [
+        Toggle::AutoPaste,
+        Toggle::KeepHistory,
+        Toggle::RemoveTrailingPeriod,
+        Toggle::SmartPolish,
+        Toggle::InteractionSounds,
+        Toggle::WhisperMode,
+        Toggle::ShowLiveTranscript,
+        Toggle::LaunchAtStartup,
+        Toggle::DesktopPet,
+        Toggle::TestMode,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Toggle::AutoPaste => "自动粘贴",
+            Toggle::KeepHistory => "保存历史",
+            Toggle::RemoveTrailingPeriod => "移除结尾句号",
+            Toggle::SmartPolish => "智能润色",
+            Toggle::InteractionSounds => "提示音",
+            Toggle::WhisperMode => "耳语模式",
+            Toggle::ShowLiveTranscript => "实时字幕",
+            Toggle::LaunchAtStartup => "开机自启",
+            Toggle::DesktopPet => "桌面宠物",
+            Toggle::TestMode => "测试模式",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Toggle::AutoPaste => "识别完成后自动粘贴到当前输入框",
+            Toggle::KeepHistory => "历史记录仅保存在本地数据库",
+            Toggle::RemoveTrailingPeriod => "口述结果结尾不保留句号",
+            Toggle::SmartPolish => "使用大模型整理口语表达",
+            Toggle::InteractionSounds => "开始与结束时播放提示音",
+            Toggle::WhisperMode => "降低收音增益，适合安静环境",
+            Toggle::ShowLiveTranscript => "录音时在浮层显示识别结果",
+            Toggle::LaunchAtStartup => "登录系统后自动启动",
+            Toggle::DesktopPet => "显示桌面上的小蜜蜂",
+            Toggle::TestMode => "使用调试端口与测试环境",
+        }
+    }
+}
+
+/// 录音浮层状态。
+#[derive(Debug, Clone, Default)]
+pub struct Recorder {
+    pub active: bool,
+    pub started_at: Option<Instant>,
+    pub phase: String,
+    pub partial: String,
+    pub final_text: String,
+    pub error: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+impl Recorder {
+    pub fn elapsed(&self) -> Duration {
+        self.started_at
+            .map(|t| t.elapsed())
+            .unwrap_or(Duration::from_millis(self.elapsed_ms))
+    }
+
+    pub fn elapsed_label(&self) -> String {
+        let secs = self.elapsed().as_secs();
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// 应用模型。
+pub struct AppModel {
+    pub page: Page,
+    pub filter: Filter,
+    pub vocab_filter: VocabFilter,
+    pub settings_store: SettingsStore,
+    pub settings: SettingsV2,
+    pub store: Option<HistoryStore>,
+    pub entries: Vec<HistoryEntry>,
+    pub load_error: Option<String>,
+    pub account_name: String,
+    pub avatar_initial: String,
+    pub week_characters: i64,
+    pub search_active: bool,
+    pub search_query: String,
+    /// 清空历史的二次确认（点击 ⋮ 第一次置位，第二次执行）。
+    pub confirm_clear: bool,
+    /// `Some` 表示正在输入新词（内容即输入框文字）。
+    pub word_input: Option<String>,
+    pub toast: Option<(String, Instant)>,
+    pub recorder: Recorder,
+    /// 是否已配置转写凭据（BAGESHUO_SECRET）。
+    pub credentials_ready: bool,
+}
+
+impl AppModel {
+    /// 从默认数据目录加载；任何失败都降级。
+    pub fn load() -> Self {
+        let settings_store = SettingsStore::with_default_dir()
+            .unwrap_or_else(|_| SettingsStore::with_dir(fallback_dir()));
+        let settings = settings_store
+            .load()
+            .unwrap_or_else(|_| SettingsV2::default().sanitized());
+
+        let mut model = Self {
+            page: Page::Home,
+            filter: Filter::All,
+            vocab_filter: VocabFilter::All,
+            settings_store,
+            settings,
+            store: None,
+            entries: Vec::new(),
+            load_error: None,
+            account_name: "本地用户".to_string(),
+            avatar_initial: "本".to_string(),
+            week_characters: 0,
+            search_active: false,
+            search_query: String::new(),
+            confirm_clear: false,
+            word_input: None,
+            toast: None,
+            recorder: Recorder::default(),
+            credentials_ready: std::env::var("BAGESHUO_SECRET")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false),
+        };
+        model.account_name = read_account_name(&model.settings_store);
+        model.avatar_initial = model
+            .account_name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "本".to_string());
+        model.open_store();
+        model
+    }
+
+    fn open_store(&mut self) {
+        let path: PathBuf = self.settings_store.history_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match HistoryStore::open(&path) {
+            Ok(store) => {
+                self.store = Some(store);
+                self.reload_history();
+            }
+            Err(err) => {
+                self.load_error = Some(format!("历史库打开失败：{err}"));
+                self.entries.clear();
+            }
+        }
+    }
+
+    /// 重新读取历史（最近 500 条）。
+    pub fn reload_history(&mut self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let account = self.current_account_key(store);
+        match store.list_history(&account, 500, 0) {
+            Ok(rows) => {
+                self.entries = rows.iter().map(HistoryEntry::from_row).collect();
+                self.load_error = None;
+            }
+            Err(err) => {
+                self.entries.clear();
+                self.load_error = Some(format!("读取历史失败：{err}"));
+            }
+        }
+        self.week_characters = week_characters(&self.entries);
+    }
+
+    /// 历史表按 account 分区：优先用库中真实存在的账号，其次本地账号。
+    fn current_account_key(&self, store: &HistoryStore) -> String {
+        match store.any_account() {
+            Ok(Some(account)) => account,
+            _ => "legacy:account-local".to_string(),
+        }
+    }
+
+    /// 当前筛选 + 搜索后的条目。
+    pub fn visible_entries(&self) -> Vec<HistoryEntry> {
+        let query = self.search_query.trim().to_lowercase();
+        self.entries
+            .iter()
+            .filter(|e| self.filter.matches(e.display_mode))
+            .filter(|e| query.is_empty() || e.search_text().contains(&query))
+            .cloned()
+            .collect()
+    }
+
+    /// 今日条目（首页展示）。
+    pub fn today_entries(&self) -> Vec<HistoryEntry> {
+        self.entries
+            .iter()
+            .filter(|e| bageshuo_rs::history::day_label(e.sort_time) == "今天")
+            .take(5)
+            .cloned()
+            .collect()
+    }
+
+    /// 使用情况汇总（跟随当前筛选）。
+    pub fn summary(&self) -> UsageSummary {
+        usage::summarize(&self.visible_entries())
+    }
+
+    /// 最近 86 天打卡。
+    pub fn heatmap(&self) -> Vec<DayCount> {
+        usage::daily_counts(&self.visible_entries(), 86)
+    }
+
+    pub fn streak(&self) -> i64 {
+        usage::longest_streak(&self.entries)
+    }
+
+    /// 历史保留策略（天）；0 = 永久。
+    pub fn retention_days(&self) -> i64 {
+        self.settings.settings.history_retention_days
+    }
+
+    pub fn retention_label(&self) -> &'static str {
+        match self.retention_days() {
+            0 => "永久",
+            30 => "1 个月",
+            90 => "3 个月",
+            365 => "1 年",
+            _ => "自定义",
+        }
+    }
+
+    /// 在 1 个月 → 3 个月 → 1 年 → 永久 之间循环并保存。
+    pub fn cycle_retention(&mut self) {
+        let next = match self.retention_days() {
+            30 => 90,
+            90 => 365,
+            365 => 0,
+            _ => 30,
+        };
+        self.settings.settings.history_retention_days = next;
+        self.persist_settings();
+        self.toast(format!("历史保留已设为 {}", self.retention_label()));
+    }
+
+    /// 批量删除超过保留期的历史（保留策略为永久时不删除）。
+    pub fn apply_retention(&mut self) -> usize {
+        let days = self.retention_days();
+        if days <= 0 {
+            return 0;
+        }
+        let cutoff = chrono::Local::now().timestamp_millis() - days * 86_400_000;
+        let expired: Vec<(String, String)> = self
+            .entries
+            .iter()
+            .filter(|e| e.sort_time < cutoff)
+            .map(|e| (e.account.clone(), e.id.clone()))
+            .collect();
+        let Some(store) = &self.store else {
+            return 0;
+        };
+        let mut removed = 0;
+        for (account, id) in expired {
+            if store.delete_history(&account, &id).is_ok() {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            self.reload_history();
+        }
+        removed
+    }
+
+    pub fn delete_entry(&mut self, account: &str, id: &str) {
+        if let Some(store) = &self.store {
+            match store.delete_history(account, id) {
+                Ok(()) => {
+                    self.reload_history();
+                    self.toast("已删除该条记录");
+                }
+                Err(err) => self.toast(format!("删除失败：{err}")),
+            }
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        self.confirm_clear = false;
+        if let Some(store) = &self.store {
+            match store.clear_history() {
+                Ok(()) => {
+                    self.reload_history();
+                    self.toast("已清空本地历史");
+                }
+                Err(err) => self.toast(format!("清空失败：{err}")),
+            }
+        }
+    }
+
+    /// 词典条目（从 `bookedWords` 按行/逗号拆分）。
+    pub fn words(&self) -> Vec<String> {
+        self.settings
+            .settings
+            .booked_words
+            .split(['\n', ',', '，', '、'])
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+
+    /// 词典筛选 + 搜索后的条目：原版分「手动添加 / 自动识别」，本地统一视为手动添加。
+    pub fn visible_words(&self) -> Vec<String> {
+        let query = self.search_query.trim().to_lowercase();
+        let all = match self.vocab_filter {
+            VocabFilter::All | VocabFilter::Manual => self.words(),
+            VocabFilter::Auto => Vec::new(),
+        };
+        all.into_iter()
+            .filter(|w| query.is_empty() || w.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    pub fn add_word(&mut self, word: &str) -> bool {
+        let word = word.trim();
+        if word.is_empty() || word.chars().count() > 32 {
+            self.toast("词条需为 1–32 个字符");
+            return false;
+        }
+        let mut words = self.words();
+        if words.iter().any(|w| w == word) {
+            self.toast("该词条已存在");
+            return false;
+        }
+        words.push(word.to_string());
+        self.settings.settings.booked_words = words.join("\n");
+        self.persist_settings();
+        self.toast("已添加词条");
+        true
+    }
+
+    pub fn remove_word(&mut self, word: &str) {
+        let mut words = self.words();
+        words.retain(|w| w != word);
+        self.settings.settings.booked_words = words.join("\n");
+        self.persist_settings();
+        self.toast("已删除词条");
+    }
+
+    /// 开关取值。
+    pub fn toggle_value(&self, toggle: Toggle) -> bool {
+        let s = &self.settings.settings;
+        match toggle {
+            Toggle::AutoPaste => s.auto_paste,
+            Toggle::KeepHistory => s.keep_history,
+            Toggle::RemoveTrailingPeriod => s.remove_trailing_period,
+            Toggle::SmartPolish => s.smart_polish,
+            Toggle::InteractionSounds => s.interaction_sounds,
+            Toggle::WhisperMode => s.whisper_mode,
+            Toggle::ShowLiveTranscript => s.show_live_transcript,
+            Toggle::LaunchAtStartup => s.launch_at_startup,
+            Toggle::DesktopPet => s.desktop_pet_enabled,
+            Toggle::TestMode => s.test_mode_enabled,
+        }
+    }
+
+    /// 切换开关并落盘。
+    pub fn flip_toggle(&mut self, toggle: Toggle) {
+        let next = !self.toggle_value(toggle);
+        {
+            let s = &mut self.settings.settings;
+            match toggle {
+                Toggle::AutoPaste => s.auto_paste = next,
+                Toggle::KeepHistory => s.keep_history = next,
+                Toggle::RemoveTrailingPeriod => s.remove_trailing_period = next,
+                Toggle::SmartPolish => s.smart_polish = next,
+                Toggle::InteractionSounds => s.interaction_sounds = next,
+                Toggle::WhisperMode => s.whisper_mode = next,
+                Toggle::ShowLiveTranscript => s.show_live_transcript = next,
+                Toggle::LaunchAtStartup => s.launch_at_startup = next,
+                Toggle::DesktopPet => s.desktop_pet_enabled = next,
+                Toggle::TestMode => s.test_mode_enabled = next,
+            }
+        }
+        self.persist_settings();
+    }
+
+    /// 界面语言（仅影响展示，设置项本身持久化）。
+    pub fn set_ui_language(&mut self, lang: &str) {
+        self.settings.settings.ui_language = lang.to_string();
+        self.persist_settings();
+    }
+
+    pub fn is_chinese(&self) -> bool {
+        !self
+            .settings
+            .settings
+            .ui_language
+            .to_lowercase()
+            .starts_with("en")
+    }
+
+    pub fn persist_settings(&mut self) {
+        if let Err(err) = self.settings_store.save(&self.settings) {
+            self.toast(format!("设置保存失败：{err}"));
+        }
+    }
+
+    pub fn toast(&mut self, message: impl Into<String>) {
+        self.toast = Some((message.into(), Instant::now()));
+    }
+
+    /// 3 秒后自动消失的提示。
+    pub fn toast_message(&mut self) -> Option<String> {
+        match &self.toast {
+            Some((msg, at)) if at.elapsed() < Duration::from_secs(3) => Some(msg.clone()),
+            Some(_) => {
+                self.toast = None;
+                None
+            }
+            None => None,
+        }
+    }
+}
+
+/// 极少数环境拿不到配置目录时的兜底（当前目录下的数据文件夹）。
+fn fallback_dir() -> PathBuf {
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("bageshuo-data")
+}
+
+/// 从原版配置的 `login` 段读取昵称/账号（不建模、不打印凭据）。
+fn read_account_name(store: &SettingsStore) -> String {
+    let Ok(text) = std::fs::read_to_string(store.settings_path()) else {
+        return "本地用户".to_string();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return "本地用户".to_string();
+    };
+    let login = &json["login"];
+    for key in ["nickname", "account"] {
+        if let Some(name) = login.get(key).and_then(|v| v.as_str()) {
+            let name = name.trim();
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    "本地用户".to_string()
+}
+
+/// 本周（周一 0 点起）录入字符数。
+fn week_characters(entries: &[HistoryEntry]) -> i64 {
+    use chrono::{Datelike, Local, TimeZone};
+    let now = Local::now();
+    let weekday = now.weekday().num_days_from_monday() as i64;
+    let today_start = now
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| Local.from_local_datetime(&naive).single())
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(0);
+    let week_start = today_start - weekday * 86_400_000;
+    entries
+        .iter()
+        .filter(|e| e.sort_time >= week_start)
+        .map(|e| e.characters.max(0))
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bageshuo_rs::store::demo_history_row;
+
+    fn model_in(dir: &std::path::Path) -> AppModel {
+        AppModel {
+            page: Page::Home,
+            filter: Filter::All,
+            vocab_filter: VocabFilter::All,
+            settings_store: SettingsStore::with_dir(dir),
+            settings: SettingsV2::default(),
+            store: Some(HistoryStore::open(dir.join("h.sqlite3")).expect("store")),
+            entries: Vec::new(),
+            load_error: None,
+            account_name: "测试".into(),
+            avatar_initial: "测".into(),
+            week_characters: 0,
+            search_active: false,
+            search_query: String::new(),
+            confirm_clear: false,
+            word_input: None,
+            toast: None,
+            recorder: Recorder::default(),
+            credentials_ready: false,
+        }
+    }
+
+    #[test]
+    fn words_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut m = model_in(dir.path());
+        assert!(m.words().is_empty());
+        assert!(m.add_word("叭哥说"));
+        assert!(!m.add_word("叭哥说"), "重复词条应被拒绝");
+        assert_eq!(m.words(), vec!["叭哥说".to_string()]);
+        m.remove_word("叭哥说");
+        assert!(m.words().is_empty());
+    }
+
+    #[test]
+    fn filter_and_search() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut m = model_in(dir.path());
+        let mut row = demo_history_row("acct");
+        row.characters = 6;
+        m.store
+            .as_ref()
+            .expect("store")
+            .upsert_history(&row)
+            .expect("insert");
+        m.reload_history();
+        assert_eq!(m.entries.len(), 1);
+        m.filter = Filter::Translate;
+        assert!(m.visible_entries().is_empty());
+        m.filter = Filter::All;
+        m.search_query = "演示".into();
+        assert_eq!(m.visible_entries().len(), 1);
+        m.search_query = "不存在".into();
+        assert!(m.visible_entries().is_empty());
+    }
+
+    #[test]
+    fn retention_cycles_and_labels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut m = model_in(dir.path());
+        m.settings.settings.history_retention_days = 30;
+        assert_eq!(m.retention_label(), "1 个月");
+        m.cycle_retention();
+        assert_eq!(m.retention_days(), 90);
+        m.cycle_retention();
+        assert_eq!(m.retention_days(), 365);
+        m.cycle_retention();
+        assert_eq!(m.retention_days(), 0);
+        assert_eq!(m.retention_label(), "永久");
+        m.cycle_retention();
+        assert_eq!(m.retention_days(), 30);
+    }
+
+    #[test]
+    fn toggles_flip_and_persist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut m = model_in(dir.path());
+        assert!(m.toggle_value(Toggle::AutoPaste));
+        m.flip_toggle(Toggle::AutoPaste);
+        assert!(!m.toggle_value(Toggle::AutoPaste));
+        let reloaded = m.settings_store.load().expect("load");
+        assert!(!reloaded.settings.auto_paste, "开关应落盘");
+    }
+}

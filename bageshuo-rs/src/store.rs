@@ -132,6 +132,33 @@ impl HistoryStore {
         Ok(n)
     }
 
+    /// 库中任意一条记录的 account（用于定位当前数据分区）。
+    pub fn any_account(&self) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account FROM history ORDER BY sort_time DESC LIMIT 1")?;
+        let got = stmt.query_row([], |r| r.get::<_, String>(0)).optional()?;
+        Ok(got)
+    }
+
+    /// 删除单条历史（参数化）。
+    pub fn delete_history(&self, account: &str, id: &str) -> Result<()> {
+        if account.trim().is_empty() || id.trim().is_empty() {
+            return Err(BsError::InvalidInput("account/id 不能为空".into()));
+        }
+        self.conn.execute(
+            "DELETE FROM history WHERE account = ?1 AND id = ?2",
+            params![account, id],
+        )?;
+        Ok(())
+    }
+
+    /// 清空历史表（保留 schema）。
+    pub fn clear_history(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+
     /// 插入或替换一条历史（参数化）。空 id/account 直接拒绝。
     pub fn upsert_history(&self, row: &HistoryRow) -> Result<()> {
         if row.account.trim().is_empty() || row.id.trim().is_empty() {

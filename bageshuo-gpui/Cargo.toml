@@ -1,0 +1,45 @@
+[package]
+name = "bageshuo-gpui"
+version = "0.1.0"
+edition = "2021"
+description = "网易叭哥说桌面端 · GPUI 重构版"
+license = "MIT"
+rust-version = "1.85"
+
+[[bin]]
+name = "bageshuo"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "=0.2.2"
+bageshuo-rs = { path = "../bageshuo-rs" }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tray-icon = "0.19"
+muda = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_LibraryLoader",
+  "Win32_Graphics_Gdi",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# xattr 0.2.3（zed-async-tar 的间接依赖）与新版本 libc 在 Linux 上不兼容：
+# libc 移除了 ENOATTR 常量，导致 `cargo check` 直接编译失败。
+# 这里内置一份等价别名补丁（ENOATTR → ENODATA），仅 Linux/macOS 编译期生效，
+# Windows 构建不受影响。
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
+
+[profile.release]
+opt-level = 2
+lto = true
+strip = true
+panic = "abort"

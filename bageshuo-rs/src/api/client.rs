@@ -83,6 +83,9 @@ impl ApiClient {
     }
 
     /// 申请实时票据。`now_ms` 由调用方提供，便于测试与时间校准。
+    ///
+    /// 签名参数以 **query string** 提交（Observed：服务端按 query 校验签名，
+    /// 提交为 JSON body 会被判 `SIGNATURE_INVALID`）。
     pub async fn fetch_ticket(
         &self,
         ctx: &SignContext,
@@ -91,7 +94,7 @@ impl ApiClient {
     ) -> Result<TicketResponse> {
         let request = TicketRequest::build(ctx, meta, now_ms)?;
         let url = format!("{}{}", self.base_url, TICKET_PATH);
-        let mut builder = self.http.post(&url).json(&request.params);
+        let mut builder = self.http.post(&url).query(&request.params);
         if let Some(token) = &self.token {
             builder = builder.header(HEADER_USER, token);
         }

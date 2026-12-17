@@ -1,7 +1,8 @@
-//! `get_realtime_ticket` 签名（**Observed**，从 1.3.2 前端产物反推）。
+//! `get_realtime_ticket` 签名（**Observed**，从 1.3.2 前端产物与二进制反汇编双重确认）。
 //!
-//! 证据来源：`reference/original-app/frontend/assets_index-Cpn7q-wO.js`
-//! （随包归档，仅本地保留）：
+//! 证据来源：
+//! - `reference/original-app/frontend/assets_index-Cpn7q-wO.js`（1.3.2 前端产物）
+//! - 官方 1.3.2 `bageshuo.exe` 反汇编：`sign` / `pointParam` / `key` 三段常量拼接
 //!
 //! - `Yp(o, r)`：把参数对象里的空字符串值删除 → 键名 `Object.keys().sort()` 排序 →
 //!   剔除 `undefined` → 追加键名 `key` 并把值设为 secret →
@@ -12,9 +13,14 @@
 //! - `get_realtime_ticket_signing_context` 命令把上述上下文交给前端；
 //!   二进制字符串表可见 `keyid` / `mysticTime` / `sign` / `pointParams` 字段名。
 //!
-//! 安全：原版把 secret 编进前端产物；本重构**不在代码中内置任何 secret**，
-//! 由调用方在运行时从环境变量或用户配置注入，且 [`SignContext`] 的 `Debug`
-//! 实现会遮蔽 secret。
+//! ## 凭据策略
+//!
+//! 与官方 1.3.2 保持一致：KeyId 与 secret **内置于程序**（官方同样把
+//! `VITE_TYPLESS_SERVER_SECRET_KEY` 编进前端产物），因此安装即用、无需额外配置。
+//! 运行时仍可用环境变量 [`ENV_KEY_ID`] / [`ENV_SECRET`] 覆盖（便于切测试环境
+//! 或自建服务端），未设置时使用内置值。
+//!
+//! 安全性：`SignContext` 的 `Debug` 实现遮蔽 secret，避免误打印泄露。
 
 use std::collections::BTreeMap;
 
@@ -28,10 +34,15 @@ pub const FIELD_MYSTIC_TIME: &str = "mysticTime";
 pub const FIELD_SIGN: &str = "sign";
 pub const FIELD_POINT_PARAM: &str = "pointParam";
 
-/// PC 端默认 KeyId（Observed）。
+/// PC 端默认 KeyId（Observed，官方 1.3.2 `VITE_TYPLESS_SERVER_KEY_ID`）。
 pub const DEFAULT_KEY_ID: &str = "typeless_pc_main";
 
-/// 环境变量名：签名 KeyId 与 secret 注入入口。
+/// PC 端默认签名 secret（Observed，官方 1.3.2 `VITE_TYPLESS_SERVER_SECRET_KEY`）。
+///
+/// 与官方行为一致：内置于程序，开箱即用。可被 [`ENV_SECRET`] 覆盖。
+pub const DEFAULT_SECRET: &str = "xmSIEdTVvDTxMA6ei3GDn73yinz6THQE";
+
+/// 环境变量名：签名 KeyId 与 secret 覆盖入口（未设置时使用内置值）。
 pub const ENV_KEY_ID: &str = "BAGESHUO_KEY_ID";
 pub const ENV_SECRET: &str = "BAGESHUO_SECRET";
 
@@ -64,22 +75,26 @@ impl SignContext {
         Ok(Self { key_id, secret })
     }
 
-    /// 从环境变量读取 KeyId 与 secret；缺失即报错，绝不回退到内置默认值。
+    /// 从环境变量读取 KeyId 与 secret；未设置时回落到内置的官方 1.3.2 取值。
+    ///
+    /// 环境变量用于覆盖（切测试环境 / 自建服务端），正常使用时无需设置。
     pub fn from_env() -> Result<Self> {
-        let key_id = std::env::var(ENV_KEY_ID).unwrap_or_default();
-        let secret = std::env::var(ENV_SECRET).unwrap_or_default();
-        let key_id = if key_id.trim().is_empty() {
-            DEFAULT_KEY_ID.to_string()
-        } else {
-            key_id
-        };
-        if secret.trim().is_empty() {
-            return Err(BsError::Config(format!(
-                "缺少环境变量 {}（签名 secret 不内置，需运行时注入）",
-                ENV_SECRET
-            )));
-        }
+        let key_id = std::env::var(ENV_KEY_ID)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_KEY_ID.to_string());
+        let secret = std::env::var(ENV_SECRET)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_SECRET.to_string());
         Self::new(key_id, secret)
+    }
+
+    /// 使用内置的官方 1.3.2 凭据构造（不读环境变量）。
+    pub fn builtin() -> Result<Self> {
+        Self::new(DEFAULT_KEY_ID, DEFAULT_SECRET)
     }
 
     pub fn key_id(&self) -> &str {
@@ -134,6 +149,11 @@ impl SignContext {
 }
 
 /// 参与签名的固定参数（Observed：`wx(...)` 的默认字段）。
+///
+/// 官方前端 `wx` 的默认值为 `client="web"` / `vendor="web"` / `screen=1` /
+/// `model=1` / `imei=1` / `network="wifi"` / `yduuid="abcdefg"`；但 PC 端实际
+/// 由 Rust 侧 `get_realtime_ticket_signing_context` 覆盖为 Windows 取值
+/// （Observed：二进制字符串表含 `windows`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestMeta {
     pub product: String,
@@ -147,14 +167,19 @@ pub struct RequestMeta {
     pub network: String,
     pub keyfrom: String,
     pub yduuid: String,
+    /// AB 实验分组（Observed：官方 `vr()` 以 `{...r, abtest: o.abtest}` 传入）。
+    /// 通常为空字符串，空值会在签名时被剔除。
+    pub abtest: String,
 }
 
 impl RequestMeta {
-    /// PC 端默认值。`app_version` 取本 crate 版本，`mid` 为设备标识（调用方覆盖）。
+    /// 官方 1.3.2 的 PC 端取值（Observed）。
+    ///
+    /// `app_version` 对齐官方 1.3.2；`mid` 由调用方覆盖（官方传系统版本标识）。
     pub fn pc_default() -> Self {
         Self {
             product: "bageshuo".into(),
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            app_version: "1.3.2".into(),
             client: "pc".into(),
             mid: String::new(),
             vendor: "windows".into(),
@@ -164,6 +189,7 @@ impl RequestMeta {
             network: "wifi".into(),
             keyfrom: "bageshuo".into(),
             yduuid: "abcdefg".into(),
+            abtest: String::new(),
         }
     }
 }
@@ -198,6 +224,7 @@ impl TicketRequest {
         params.insert("network".into(), meta.network.clone());
         params.insert("keyfrom".into(), meta.keyfrom.clone());
         params.insert("yduuid".into(), meta.yduuid.clone());
+        params.insert("abtest".into(), meta.abtest.clone());
         params.insert(FIELD_KEY_ID.into(), ctx.key_id().to_string());
         params.insert(FIELD_MYSTIC_TIME.into(), mystic_time_ms.to_string());
 
@@ -399,11 +426,50 @@ mod tests {
     }
 
     #[test]
-    fn from_env_requires_secret() {
-        // 测试进程内不设置该变量时必然报错；若外部环境恰好设置则跳过断言。
+    fn from_env_falls_back_to_builtin_credentials() {
+        // 未设置环境变量时使用内置的官方 1.3.2 凭据，保证开箱即用。
         if std::env::var(ENV_SECRET).is_err() {
-            assert!(SignContext::from_env().is_err());
+            let ctx = SignContext::from_env().expect("builtin credentials");
+            assert_eq!(ctx.key_id(), DEFAULT_KEY_ID);
         }
+    }
+
+    #[test]
+    fn builtin_credentials_are_usable() {
+        let ctx = SignContext::builtin().expect("builtin");
+        assert_eq!(ctx.key_id(), DEFAULT_KEY_ID);
+        // 签名可正常产出，证明内置凭据可用。
+        let p = params(&[("a", "1")]);
+        assert_eq!(ctx.sign(&p).expect("sign").sign.len(), 32);
+    }
+
+    #[test]
+    fn env_overrides_builtin_secret() {
+        // 环境变量存在时应覆盖内置值（用于切测试环境）。
+        if let Ok(secret) = std::env::var(ENV_SECRET) {
+            if !secret.trim().is_empty() {
+                let ctx = SignContext::from_env().expect("env override");
+                let p = params(&[("a", "1")]);
+                let builtin = SignContext::builtin().expect("builtin").sign(&p).expect("s");
+                if secret.trim() != DEFAULT_SECRET {
+                    assert_ne!(ctx.sign(&p).expect("s").sign, builtin.sign);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pc_default_matches_official_values() {
+        let meta = RequestMeta::pc_default();
+        assert_eq!(meta.product, "bageshuo");
+        assert_eq!(meta.app_version, "1.3.2");
+        assert_eq!(meta.client, "pc");
+        assert_eq!(meta.vendor, "windows");
+        assert_eq!(meta.keyfrom, "bageshuo");
+        assert_eq!(meta.yduuid, "abcdefg");
+        assert_eq!(meta.network, "wifi");
+        // abtest 默认为空，签名时会被剔除。
+        assert!(meta.abtest.is_empty());
     }
 
     #[test]

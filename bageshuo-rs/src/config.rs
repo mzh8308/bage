@@ -234,13 +234,31 @@ impl SettingsStore {
 
     /// 原子写入：写临时文件 → fsync → rename。避免半写入损坏配置。
     pub fn save(&self, cfg: &SettingsV2) -> Result<()> {
+        let mut cfg = cfg.clone();
+        cfg.settings.sanitize();
+        let text = serde_json::to_string_pretty(&cfg)?;
+        self.write_text_atomic(&text)
+    }
+
+    /// 读取原始配置 JSON（保留未知字段与凭据）；文件缺失或损坏时返回空对象。
+    pub fn load_raw_json(&self) -> serde_json::Value {
+        std::fs::read_to_string(self.settings_path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+    }
+
+    /// 原子写回原始配置 JSON（用于只改动部分键的场景，如登录态、退出登录）。
+    pub fn save_raw_json(&self, value: &serde_json::Value) -> Result<()> {
+        let text = serde_json::to_string_pretty(value)?;
+        self.write_text_atomic(&text)
+    }
+
+    fn write_text_atomic(&self, text: &str) -> Result<()> {
         std::fs::create_dir_all(&self.data_dir)?;
         let target = self.settings_path();
         let tmp = target.with_extension("json.tmp");
-        let mut cfg = cfg.clone();
-        cfg.settings.sanitize();
-
-        let text = serde_json::to_string_pretty(&cfg)?;
         {
             use std::io::Write;
             let mut f = std::fs::File::create(&tmp)?;

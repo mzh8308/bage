@@ -1553,6 +1553,38 @@ fn perm_row(
         )
 }
 
+fn action_button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    cx: &mut Context<Root>,
+    action: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(28.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if primary { t::amber() } else { t::hairline() })
+        .bg(if primary { t::amber() } else { t::surface() })
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .on_click(cx.listener(move |this: &mut Root, _: &ClickEvent, _, cx| {
+            action(this, cx);
+        }))
+        .child(t::label(
+            label,
+            12.0,
+            FontWeight::MEDIUM,
+            if primary { t::surface() } else { t::ink2() },
+        ))
+}
+
 fn hotkey_row(
     title: &'static str,
     desc: &'static str,
@@ -1662,6 +1694,107 @@ pub fn settings(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         .child(t::title("设置"))
         .child(div().flex_1())
         .child(lang);
+
+    // 账户卡片
+    let mut account_buttons = div().flex().flex_row().items_center().gap(px(8.));
+    if model.logged_in {
+        account_buttons = account_buttons
+            .child(action_button(
+                "account-refresh",
+                "刷新",
+                false,
+                cx,
+                |this, cx| {
+                    this.model.refresh_account_with_feedback();
+                    cx.notify();
+                },
+            ))
+            .child(action_button(
+                "account-logout",
+                "退出登录",
+                false,
+                cx,
+                |this, cx| {
+                    this.model.logout_account();
+                    cx.notify();
+                },
+            ));
+    } else {
+        account_buttons = account_buttons
+            .child(action_button(
+                "account-refresh",
+                "刷新",
+                false,
+                cx,
+                |this, cx| {
+                    this.model.refresh_account_with_feedback();
+                    cx.notify();
+                },
+            ))
+            .child(action_button(
+                "account-login",
+                "登录",
+                true,
+                cx,
+                |this, cx| {
+                    this.model.open_login();
+                    cx.notify();
+                },
+            ));
+    }
+    let account_card = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.))
+        .p(px(16.))
+        .w_full()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(t::hairline())
+        .bg(t::surface())
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(36.))
+                .h(px(36.))
+                .rounded(px(18.))
+                .bg(t::amber())
+                .child(t::label(
+                    model.avatar_initial.clone(),
+                    14.0,
+                    FontWeight::BOLD,
+                    t::surface(),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(t::label(
+                    model.account_name.clone(),
+                    13.5,
+                    FontWeight::SEMIBOLD,
+                    t::ink(),
+                ))
+                .child(t::label(
+                    if model.logged_in {
+                        "已登录"
+                    } else {
+                        "未登录 · 本地模式"
+                    },
+                    11.0,
+                    FontWeight::NORMAL,
+                    t::muted(),
+                )),
+        )
+        .child(account_buttons);
 
     // 权限设置卡片
     let permission_card = div()
@@ -1816,6 +1949,7 @@ pub fn settings(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         .overflow_y_scroll()
         .gap(px(12.))
         .pt(px(14.))
+        .child(account_card)
         .child(permission_card)
         .child(hotkey_card)
         .child(toggle_card)

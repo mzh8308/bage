@@ -186,6 +186,8 @@ pub struct AppModel {
     pub load_error: Option<String>,
     pub account_name: String,
     pub avatar_initial: String,
+    /// 是否已从原版配置读到登录态。
+    pub logged_in: bool,
     pub week_characters: i64,
     pub search_active: bool,
     pub search_query: String,
@@ -219,6 +221,7 @@ impl AppModel {
             load_error: None,
             account_name: "本地用户".to_string(),
             avatar_initial: "本".to_string(),
+            logged_in: false,
             week_characters: 0,
             search_active: false,
             search_query: String::new(),
@@ -230,15 +233,46 @@ impl AppModel {
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false),
         };
-        model.account_name = read_account_name(&model.settings_store);
-        model.avatar_initial = model
-            .account_name
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "本".to_string());
+        model.refresh_account();
         model.open_store();
         model
+    }
+
+    /// 重新读取原版配置里的 `login` 登录态。
+    pub fn refresh_account(&mut self) {
+        let login = bageshuo_rs::auth::LoginState::load(&self.settings_store);
+        self.logged_in = login.is_logged_in();
+        self.account_name = login.display_name();
+        self.avatar_initial = login.initial();
+    }
+
+    /// 打开系统浏览器登录页。
+    pub fn open_login(&mut self) {
+        match open_login_page() {
+            Ok(()) => self.toast("已在浏览器打开登录页，登录后点击「刷新」同步状态"),
+            Err(err) => self.toast(format!("无法打开浏览器：{err}")),
+        }
+    }
+
+    /// 手动刷新登录态。
+    pub fn refresh_account_with_feedback(&mut self) {
+        self.refresh_account();
+        if self.logged_in {
+            self.toast(format!("已刷新账户：{}", self.account_name));
+        } else {
+            self.toast("尚未检测到登录态");
+        }
+    }
+
+    /// 退出登录：清除配置中的 `login` 与 `accountSessionToken`。
+    pub fn logout_account(&mut self) {
+        match bageshuo_rs::auth::LoginState::clear(&self.settings_store) {
+            Ok(()) => {
+                self.refresh_account();
+                self.toast("已退出登录");
+            }
+            Err(err) => self.toast(format!("退出登录失败：{err}")),
+        }
     }
 
     fn open_store(&mut self) {
@@ -533,24 +567,30 @@ fn fallback_dir() -> PathBuf {
         .join("bageshuo-data")
 }
 
-/// 从原版配置的 `login` 段读取昵称/账号（不建模、不打印凭据）。
-fn read_account_name(store: &SettingsStore) -> String {
-    let Ok(text) = std::fs::read_to_string(store.settings_path()) else {
-        return "本地用户".to_string();
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return "本地用户".to_string();
-    };
-    let login = &json["login"];
-    for key in ["nickname", "account"] {
-        if let Some(name) = login.get(key).and_then(|v| v.as_str()) {
-            let name = name.trim();
-            if !name.is_empty() {
-                return name.to_string();
-            }
-        }
+/// 打开系统默认浏览器访问登录页。
+pub fn open_login_page() -> std::io::Result<()> {
+    let url = bageshuo_rs::auth::LOGIN_PAGE_URL;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map(|_| ())
     }
-    "本地用户".to_string()
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+    }
 }
 
 /// 本周（周一 0 点起）录入字符数。
@@ -589,6 +629,7 @@ mod tests {
             load_error: None,
             account_name: "测试".into(),
             avatar_initial: "测".into(),
+            logged_in: false,
             week_characters: 0,
             search_active: false,
             search_query: String::new(),

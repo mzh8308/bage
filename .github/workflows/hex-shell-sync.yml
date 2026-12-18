@@ -1,15 +1,20 @@
 name: Hex shell sync
 
-# 手动触发：看看上游 anomalyco/hex 的 dev 有没有新提交、我们的 overlay + 补丁还能不能
-# 干净套上；干净就更新 hex-shell.yml 里的 pin，并立刻触发一次 hex-shell 构建。
+# 同步上游 anomalyco/hex 与网易叭哥说官方更新源：
+#  1. 取上游 dev 最新提交；与本仓 pin（hex-shell.yml 的 HEX_REF_DEFAULT）相同就到此为止。
+#  2. 有变化：下载该提交源码，铺上 hex-shell/overlay，再对 hex-shell/patches/*.patch 做
+#     git apply --check。冲突就红、不更新 pin；干净就改 pin 并触发一次 hex-shell 构建。
+#  3. 顺带核对网易官方更新源 latest-windows.json 相对 hex-shell/netease-baseline.json
+#     有没有新版本，写进 job summary（不自动改基线，等人工适配）。
 #
-# GitHub 的 schedule 只在默认分支（main）上跑，而这个文件在 hex-shell 分支上，所以这里
-# 只有 workflow_dispatch。要定时巡检，把同一份文件放到 main，或由外部定时器调本 workflow。
+# GitHub 只允许默认分支（main）上的 workflow 被 workflow_dispatch / schedule 触发，
+# 所以这份文件同时放在 main 和 hex-shell；工作内容总是从 hex-shell 分支取。
 #
-# 顺带核对网易叭哥说官方更新源（latest-windows.json）相对 hex-shell/netease-baseline.json
-# 有没有新版本；结果写进 job summary，不自动改基线。
+# 用 GITHUB_TOKEN 推送的提交不会自动触发 push 事件，所以 bump 之后显式 gh workflow run。
 
 on:
+  schedule:
+    - cron: "0 19 * * *" # 北京时间 03:00，每天一次
   workflow_dispatch:
     inputs:
       upstream_ref:
@@ -26,6 +31,8 @@ on:
 permissions:
   contents: write
   actions: write
+  # bump pin 会改 .github/workflows/hex-shell.yml，GITHUB_TOKEN 需要这个权限
+  workflows: write
 
 concurrency:
   group: hex-shell-sync
@@ -97,7 +104,7 @@ jobs:
           fi
 
       - name: Bump pinned ref
-        if: steps.check.outputs.clean == '1' && inputs.auto_build
+        if: steps.check.outputs.clean == '1' && (github.event_name == 'schedule' || inputs.auto_build)
         shell: bash
         run: |
           set -euo pipefail
@@ -112,7 +119,7 @@ jobs:
           echo "已把 pin 从 ${pinned:0:7} 更新到 ${head:0:7}。" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger build
-        if: steps.check.outputs.clean == '1' && inputs.auto_build
+        if: steps.check.outputs.clean == '1' && (github.event_name == 'schedule' || inputs.auto_build)
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run hex-shell.yml --ref hex-shell -f hex_ref="${{ steps.up.outputs.head }}"

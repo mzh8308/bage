@@ -219,7 +219,8 @@ impl ApiClient {
         meta: &RequestMeta,
         now_ms: i64,
     ) -> Result<serde_json::Value> {
-        self.signed_get(USAGE_OVERVIEW_PATH, ctx, meta, now_ms).await
+        self.signed_get(USAGE_OVERVIEW_PATH, ctx, meta, now_ms)
+            .await
     }
 
     /// 拉取云端热词列表（手动添加 + 自动识别）。

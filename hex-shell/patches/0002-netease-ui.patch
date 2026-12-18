@@ -1,0 +1,371 @@
+diff --git a/src/desktop/i18n.rs b/src/desktop/i18n.rs
+index ebd500d..56308a0 100644
+--- a/src/desktop/i18n.rs
++++ b/src/desktop/i18n.rs
+@@ -56,6 +56,7 @@ mod meetings;
+ mod menu;
+ mod middle_mouse;
+ mod model_switch;
++mod netease_account;
+ pub(crate) mod numbers;
+ mod onboarding;
+ mod only_my_languages;
+@@ -418,6 +419,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
+         toggle_stop_immediately::TRANSLATIONS,
+         hide_unanswered_invites::TRANSLATIONS,
+         translate_lab::TRANSLATIONS,
++        netease_account::TRANSLATIONS,
+         local_ocr::TRANSLATIONS,
+     ];
+     TABLES.iter().flat_map(|table| table.iter())
+diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
+new file mode 100644
+index 0000000..fe4f8ba
+--- /dev/null
++++ b/src/desktop/i18n/netease_account.rs
+@@ -0,0 +1,51 @@
++//! NetEase account row (hex-shell): the account label, signed-in hint and
++//! switch button General shows in place of Hex's speech model picker.
++
++/// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
++#[rustfmt::skip]
++pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
++    ("NetEase account", ["Konto NetEase", "网易账号", "NetEase アカウント", "NetEase-Konto", "Cuenta de NetEase", "Обліковий запис NetEase"]),
++    ("Signed in as {}", ["Zalogowano jako {}", "已登录：{}", "{} でログイン中", "Angemeldet als {}", "Sesión iniciada como {}", "Ви увійшли як {}"]),
++    ("Not signed in. Dictation asks you to sign in.", ["Nie zalogowano. Dyktowanie poprosi o zalogowanie.", "尚未登录，听写时会打开登录窗口。", "未ログインです。音声入力のときにログインを求められます。", "Nicht angemeldet. Das Diktieren bittet um die Anmeldung.", "Sin sesión iniciada. El dictado te pedirá iniciar sesión.", "Ви не увійшли. Диктування попросить увійти."]),
++    ("Switch account", ["Przełącz konto", "切换账号", "アカウントを切り替え", "Konto wechseln", "Cambiar de cuenta", "Змінити обліковий запис"]),
++];
++
++#[rustfmt::skip]
++pub(super) const FRENCH: &[(&str, &str)] = &[
++    ("NetEase account", "Compte NetEase"),
++    ("Signed in as {}", "Connecté en tant que {}"),
++    ("Not signed in. Dictation asks you to sign in.", "Non connecté. La dictée vous demandera de vous connecter."),
++    ("Switch account", "Changer de compte"),
++];
++
++#[rustfmt::skip]
++pub(super) const PORTUGUESE: &[(&str, &str)] = &[
++    ("NetEase account", "Conta NetEase"),
++    ("Signed in as {}", "Conectado como {}"),
++    ("Not signed in. Dictation asks you to sign in.", "Sem sessão iniciada. O ditado pedirá para iniciar sessão."),
++    ("Switch account", "Trocar de conta"),
++];
++
++#[rustfmt::skip]
++pub(super) const RUSSIAN: &[(&str, &str)] = &[
++    ("NetEase account", "Аккаунт NetEase"),
++    ("Signed in as {}", "Выполнен вход как {}"),
++    ("Not signed in. Dictation asks you to sign in.", "Вход не выполнен. Диктовка попросит войти."),
++    ("Switch account", "Сменить аккаунт"),
++];
++
++#[rustfmt::skip]
++pub(super) const HUNGARIAN: &[(&str, &str)] = &[
++    ("NetEase account", "NetEase-fiók"),
++    ("Signed in as {}", "Bejelentkezve: {}"),
++    ("Not signed in. Dictation asks you to sign in.", "Nincs bejelentkezve. A diktálás bejelentkezést kér."),
++    ("Switch account", "Fiókváltás"),
++];
++
++#[rustfmt::skip]
++pub(super) const TURKISH: &[(&str, &str)] = &[
++    ("NetEase account", "NetEase hesabı"),
++    ("Signed in as {}", "{} olarak oturum açıldı"),
++    ("Not signed in. Dictation asks you to sign in.", "Oturum açılmadı. Dikte oturum açmanızı ister."),
++    ("Switch account", "Hesabı değiştir"),
++];
+diff --git a/src/desktop/i18n/screenshots.rs b/src/desktop/i18n/screenshots.rs
+index 5d64bd6..8f0d34d 100644
+--- a/src/desktop/i18n/screenshots.rs
++++ b/src/desktop/i18n/screenshots.rs
+@@ -54,6 +54,7 @@ pub(super) fn entries(
+             super::last_session::FRENCH,
+             super::speaker_names::FRENCH,
+             super::model_switch::FRENCH,
++            super::netease_account::FRENCH,
+             super::confirm_cancel::FRENCH,
+             super::chinese_output::FRENCH,
+             super::cohere_v2::FRENCH,
+@@ -124,6 +125,7 @@ pub(super) fn entries(
+             super::last_session::PORTUGUESE,
+             super::speaker_names::PORTUGUESE,
+             super::model_switch::PORTUGUESE,
++            super::netease_account::PORTUGUESE,
+             super::confirm_cancel::PORTUGUESE,
+             super::chinese_output::PORTUGUESE,
+             super::cohere_v2::PORTUGUESE,
+@@ -194,6 +196,7 @@ pub(super) fn entries(
+             super::last_session::RUSSIAN,
+             super::speaker_names::RUSSIAN,
+             super::model_switch::RUSSIAN,
++            super::netease_account::RUSSIAN,
+             super::confirm_cancel::RUSSIAN,
+             super::chinese_output::RUSSIAN,
+             super::cohere_v2::RUSSIAN,
+@@ -264,6 +267,7 @@ pub(super) fn entries(
+             super::last_session::HUNGARIAN,
+             super::speaker_names::HUNGARIAN,
+             super::model_switch::HUNGARIAN,
++            super::netease_account::HUNGARIAN,
+             super::confirm_cancel::HUNGARIAN,
+             super::chinese_output::HUNGARIAN,
+             super::cohere_v2::HUNGARIAN,
+@@ -334,6 +338,7 @@ pub(super) fn entries(
+             super::last_session::TURKISH,
+             super::speaker_names::TURKISH,
+             super::model_switch::TURKISH,
++            super::netease_account::TURKISH,
+             super::confirm_cancel::TURKISH,
+             super::chinese_output::TURKISH,
+             super::cohere_v2::TURKISH,
+diff --git a/src/history.rs b/src/history.rs
+index 132e045..66991ae 100644
+--- a/src/history.rs
++++ b/src/history.rs
+@@ -250,6 +250,9 @@ pub struct HistoryDraft {
+ /// The name of the speech model dictation runs: the one the engine holds,
+ /// else the saved one (Apple Speech, which the engine never holds).
+ pub fn dictation_model() -> Option<String> {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return Some("网易叭哥说".to_string());
++    }
+     let selection = crate::transcription::engine::TranscriptionEngine::shared()
+         .and_then(|engine| engine.held_selection())
+         .unwrap_or_else(|| crate::app_settings::transcription_selection().1);
+diff --git a/src/rune_ui/agent_card.rs b/src/rune_ui/agent_card.rs
+index 0a704d9..a5b1513 100644
+--- a/src/rune_ui/agent_card.rs
++++ b/src/rune_ui/agent_card.rs
+@@ -387,6 +387,9 @@ pub(super) fn poll(ui: &mut Ui, clock: f64, _tx: &mut Tx) -> bool {
+ /// The section: its label with the install or the status on its line, then
+ /// the card of prompts.
+ pub(super) fn section(ui: &Ui, p: Paint) -> El {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return rune::el();
++    }
+     let state = &ui.agent_card;
+     let prompts = Prompt::ALL
+         .into_iter()
+diff --git a/src/rune_ui/agent_card/tutorial.rs b/src/rune_ui/agent_card/tutorial.rs
+index 27e267c..7752f30 100644
+--- a/src/rune_ui/agent_card/tutorial.rs
++++ b/src/rune_ui/agent_card/tutorial.rs
+@@ -25,6 +25,9 @@ pub(in crate::rune_ui) fn first_row_key(ui: &Ui) -> &'static str {
+ /// The group: the three steps until the setup is finished, then the ready
+ /// status and the prompts.
+ pub(in crate::rune_ui) fn rows_v2(ui: &Ui, p: Paint) -> El {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return rune::el();
++    }
+     let state = &ui.agent_card;
+     let (title, rows) = if tutorial_done(ui) {
+         (tr("Agents"), done_rows(ui, p))
+diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
+index 2f318f8..13cbb35 100644
+--- a/src/rune_ui/general.rs
++++ b/src/rune_ui/general.rs
+@@ -28,6 +28,7 @@ use crate::desktop::onboarding::PermissionKind;
+ use crate::transcription::models as transcription_models;
+ 
+ pub(in crate::rune_ui) mod chinese;
++mod netease_account;
+ mod model_switch;
+ pub(in crate::rune_ui) mod my_languages;
+ mod page;
+@@ -147,6 +148,9 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+             rows.push(row.into());
+         }
+     }
++    if crate::transcription::engine::netease::ui_enabled() {
++        return netease_account::rows(ui, p, rows);
++    }
+     rows.push(language_row(ui, p, layer).into());
+     rows.extend(chinese::rows(ui, p, layer));
+     rows.extend(my_languages::rows(ui, p, layer));
+@@ -832,7 +836,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+     }
+     // macOS runs its models on Metal or Apple's speech engine.
+     #[cfg(any(target_os = "linux", target_os = "windows"))]
+-    if ui.platform.caps.os != super::platform::Os::Macos {
++    if ui.platform.caps.os != super::platform::Os::Macos && !crate::transcription::engine::netease::ui_enabled() {
+         rows.push(speech_engine_row(ui, p, layer));
+     }
+     if v2 {
+diff --git a/src/rune_ui/general/netease_account.rs b/src/rune_ui/general/netease_account.rs
+new file mode 100644
+index 0000000..e4348df
+--- /dev/null
++++ b/src/rune_ui/general/netease_account.rs
+@@ -0,0 +1,43 @@
++//! 网易版的账号行：语音引擎是网易云端，通用页只显示当前登录的账号和“切换账号”。
++//! 放在单独文件里，免得 general.rs 超过仓库的 1500 行源码上限（code_shape_tests.rs）。
++
++use super::*;
++
++/// 通用页“账号”一行：已登录时显示脱敏的手机号/昵称，未登录时提示听写会打开登录窗口。
++/// 保留听写快捷键等前面的行，只把语言/语音模型两行换成账号行。
++pub(super) fn rows(ui: &Ui, p: Paint, mut rows: Vec<CardRow>) -> Vec<CardRow> {
++    rows.push(row(ui, p));
++    rows
++}
++
++fn row(ui: &Ui, p: Paint) -> CardRow {
++    let press = |ui: &mut Ui, _: &mut Tx| {
++        #[cfg(target_os = "windows")]
++        ui.send(Request::NetEaseSwitchAccount);
++        #[cfg(not(target_os = "windows"))]
++        let _ = ui;
++    };
++    let (description, color) = match crate::transcription::engine::netease::account_label() {
++        Some(name) => (tr_fill("Signed in as {}", &name), p.muted()),
++        None => (
++            tr("Not signed in. Dictation asks you to sign in.").to_string(),
++            p.danger(),
++        ),
++    };
++    let control = row_button(
++        p,
++        "netease-switch-account",
++        tr("Switch account"),
++        ButtonKind::Secondary,
++        press,
++    );
++    icon_described_row(
++        p,
++        "netease-account",
++        &GLOBE,
++        tr("NetEase account"),
++        Some((description, color)),
++        control,
++    )
++    .into()
++}
+diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
+index 3e7965c..98b975d 100644
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -47,6 +47,10 @@ pub(super) static LABS_ICON: Icon = Icon {
+ 
+ /// Screenshots shares Annotate's slot in the combined Capture pane.
+ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
++    if crate::transcription::engine::netease::ui_enabled() {
++        // 网易版只留通用和历史记录：输出、会议、Annotate、快捷键都随本地模型或编程助手走。
++        return vec![Pane::General, Pane::History];
++    }
+     let mut panes = vec![Pane::General];
+     if super::shortcuts::available(ui) {
+         panes.push(Pane::Shortcuts);
+diff --git a/src/rune_ui/output.rs b/src/rune_ui/output.rs
+index 2d4ee79..10a6a55 100644
+--- a/src/rune_ui/output.rs
++++ b/src/rune_ui/output.rs
+@@ -209,9 +209,10 @@ pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
+ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El {
+     ui.output.reduced.set(reduced);
+     let processing = &ui.settings.dictation_processing;
+-    let mut content = page(p, "output-content")
+-        .children(trust_card(ui, p))
+-        .child(agent_card(ui, p, reduced));
++    let mut content = page(p, "output-content").children(trust_card(ui, p));
++    if !crate::transcription::engine::netease::ui_enabled() {
++        content = content.child(agent_card(ui, p, reduced));
++    }
+     // Labs › Dictation style writes every dictation after the corrections
+     // and any rewrite, before the transformations below.
+     if ui.settings.labs.dictation_style {
+diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
+index c5c663c..2591bdc 100644
+--- a/src/rune_ui/sidebar.rs
++++ b/src/rune_ui/sidebar.rs
+@@ -367,12 +367,18 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
+             }
+         },
+     );
+-    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
+-    // Labs › New settings window: Labs goes last, as in the design.
+-    let mut tail = [labs_slot, whats_new];
+-    if p.rows_v2 {
+-        tail.reverse();
+-    }
++    // 网易版没有实验室和新功能入口：侧栏只列 main_panes 里的通用与历史记录。
++    let tail: Vec<El> = if crate::transcription::engine::netease::ui_enabled() {
++        Vec::new()
++    } else {
++        let whats_new = pane_slot(ui, p, Pane::WhatsNew);
++        // Labs › New settings window: Labs goes last, as in the design.
++        let mut tail = vec![labs_slot, whats_new];
++        if p.rows_v2 {
++            tail.reverse();
++        }
++        tail
++    };
+     let nav = lists::source_list(col().key("nav"))
+         .children(
+             labs::main_panes(ui)
+diff --git a/src/windows/app.rs b/src/windows/app.rs
+index 552e868..b7554d3 100644
+--- a/src/windows/app.rs
++++ b/src/windows/app.rs
+@@ -353,6 +353,14 @@ impl WindowsDesktopHost {
+             }
+             Request::ChooseModel { model, language } => self.choose_model(model, language),
+             Request::SwapModel => self.swap_model(),
++            Request::NetEaseSwitchAccount => {
++                match crate::transcription::engine::netease::switch_account() {
++                    Ok(()) => tracing::info!("login window opened to switch the NetEase account"),
++                    Err(error) => {
++                        tracing::warn!(%error, "could not open the NetEase login window")
++                    }
++                }
++            }
+             Request::CancelModel => {
+                 self.manual_choice();
+                 self.checking = false;
+diff --git a/src/windows/rune.rs b/src/windows/rune.rs
+index c61120d..745717a 100644
+--- a/src/windows/rune.rs
++++ b/src/windows/rune.rs
+@@ -76,6 +76,8 @@ pub(crate) enum Request {
+         language: String,
+     },
+     CancelModel,
++    /// 网易版：清除本地登录态并重开登录窗口，换一个网易账号。
++    NetEaseSwitchAccount,
+     /// Labs › Model switch shortcut, or `hex model switch`: swap the
+     /// dictation model with the saved other one, installed only.
+     SwapModel,
+@@ -731,18 +733,27 @@ impl crate::control::host::Host for WindowsControl {
+ 
+ /// What the tray shows for what the runtime published.
+ fn tray_view_for(published: &Published, dictation_audio: Option<bool>) -> TrayView {
++    let netease = crate::transcription::engine::netease::ui_enabled();
+     TrayView {
+-        meetings: crate::meeting::runtime::tray_state(),
++        meetings: if netease {
++            None
++        } else {
++            crate::meeting::runtime::tray_state()
++        },
+         dictation_audio,
+         ..TrayView::new(
+             published.listener.running,
+             published.state,
+             &published.update_status,
+-            crate::desktop::tray_menu::model_menu_entries(
+-                &published.settings,
+-                published.transcription.preparing.is_some(),
+-                crate::transcription::models::is_installed,
+-            ),
++            if netease {
++                Vec::new()
++            } else {
++                crate::desktop::tray_menu::model_menu_entries(
++                    &published.settings,
++                    published.transcription.preparing.is_some(),
++                    crate::transcription::models::is_installed,
++                )
++            },
+         )
+     }
+ }

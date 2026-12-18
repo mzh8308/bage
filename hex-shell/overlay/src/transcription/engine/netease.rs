@@ -28,7 +28,21 @@ const PIECE_SAMPLES: usize = 20 * 16_000;
 /// 切段时在段尾这么大的范围里找下刀点，避免切断字词。
 const CUT_WINDOW: usize = 2 * 16_000;
 
-pub(crate) use service::{NeteaseStream, enabled, ensure_login, transcribe_whole};
+pub(crate) use service::{
+    NeteaseStream, account_label, enabled, ensure_login, switch_account, transcribe_whole,
+};
+
+/// 界面裁剪（网易版界面）是否生效：正常构建里等同于 `enabled()`，但仓库自带的
+/// 单元测试跑在未设 `HEX_ENGINE` 的环境里，那些测试断言的是上游界面（语音模型行、
+/// 助手卡片等）。`cargo test` 默认注入 `cfg(test)`，所以测试里默认不裁剪，
+/// 需要验证裁剪后的界面时设 `HEX_ENGINE=netease`。
+pub(crate) fn ui_enabled() -> bool {
+    if cfg!(test) {
+        std::env::var_os("HEX_ENGINE").is_some_and(|value| value == "netease")
+    } else {
+        enabled()
+    }
+}
 
 #[cfg(target_os = "windows")]
 mod service {
@@ -294,6 +308,40 @@ mod service {
             };
             tracing::info!(result = %message, "login window finished");
         }
+    }
+
+    /// 当前登录的网易账号展示名（手机号脱敏）；没有登录态时返回 None。
+    pub(crate) fn account_label() -> Option<String> {
+        let saved = saved_settings();
+        let has_cookie = saved
+            .get("login")
+            .and_then(|login| login.get("cookies"))
+            .and_then(|value| value.as_str())
+            .is_some_and(|value| !value.trim().is_empty());
+        if !has_cookie {
+            return None;
+        }
+        let name = text_at(&saved, &["login", "nickname"])
+            .or_else(|| text_at(&saved, &["login", "account"]))
+            .unwrap_or_else(|| "已登录".to_string());
+        Some(bageshuo_rs::auth::mask_phone(&name))
+    }
+
+    /// 切换账号：清掉本地登录态和登录窗口的 WebView2 数据，再打开登录窗口。
+    /// 不清理的话 WebView2 会带着旧账号的 Cookie 自动登录回去。
+    pub(crate) fn switch_account() -> Result<(), String> {
+        let store = SettingsStore::with_default_dir().map_err(|error| error.to_string())?;
+        bageshuo_rs::auth::LoginState::clear(&store).map_err(|error| error.to_string())?;
+        login_window::clear_login_data(&store);
+        *LAST_LOGIN.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        if login_window::login_open() {
+            return Ok(());
+        }
+        let device_id = store
+            .load()
+            .map(|settings| settings.device_id)
+            .unwrap_or_default();
+        login_window::start_login(store, device_id)
     }
 
     fn now_ms() -> i64 {
@@ -927,6 +975,14 @@ mod service {
     }
 
     pub(crate) fn ensure_login() {}
+
+    pub(crate) fn account_label() -> Option<String> {
+        None
+    }
+
+    pub(crate) fn switch_account() -> Outcome<()> {
+        Err("the speech service is only built for Windows".into())
+    }
 
     pub(crate) struct NeteaseStream;
 

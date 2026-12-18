@@ -342,9 +342,7 @@ where
                         on_update(PipelineUpdate::Capturing { device, sample_rate, channels });
                     }
                     Some(CaptureMessage::Frame(frame)) => {
-                        on_update(PipelineUpdate::AudioLevel {
-                            rms: pcm16le_rms(&frame),
-                        });
+                        on_update(PipelineUpdate::AudioLevel { rms: pcm16le_rms(&frame) });
                         if ready {
                             session.send_audio(&frame).await?;
                         } else {

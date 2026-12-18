@@ -230,12 +230,7 @@ pub fn sidebar(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                     .bg(t::solid_dark())
                     .child(icon("icons/download.svg", 11., rgb(0xffffff))),
             )
-            .child(t::label(
-                "下载手机版",
-                13.0,
-                FontWeight::MEDIUM,
-                t::ink(),
-            )),
+            .child(t::label("下载手机版", 13.0, FontWeight::MEDIUM, t::ink())),
     );
     col = col.child(div().h(px(10.)).w_full());
 
@@ -1155,11 +1150,7 @@ pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         );
 
     let middle_metric = if speed_boost_pct > 0 {
-        stat_item(
-            "icons/bolt.svg",
-            format!("{speed_boost_pct}%"),
-            "速度提升",
-        )
+        stat_item("icons/bolt.svg", format!("{speed_boost_pct}%"), "速度提升")
     } else {
         stat_item("icons/gauge.svg", format!("{dictate_pct}%"), "口述占比")
     };

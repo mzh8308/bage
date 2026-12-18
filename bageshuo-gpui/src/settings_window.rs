@@ -204,7 +204,12 @@ fn row_container(title: &str, subtitle: Option<&str>) -> gpui::Div {
         .flex_1()
         .min_w(px(0.))
         .gap(px(2.))
-        .child(t::label(title.to_string(), 13.0, FontWeight::MEDIUM, t::ink()));
+        .child(t::label(
+            title.to_string(),
+            13.0,
+            FontWeight::MEDIUM,
+            t::ink(),
+        ));
     if let Some(sub) = subtitle {
         left = left.child(t::label(
             sub.to_string(),
@@ -227,8 +232,7 @@ fn seg_btn(
     id: &'static str,
     label: &'static str,
     active: bool,
-    on_click: impl Fn(&mut SettingsView, &ClickEvent, &mut Window, &mut Context<SettingsView>)
-        + 'static,
+    on_click: impl Fn(&mut SettingsView, &ClickEvent, &mut Window, &mut Context<SettingsView>) + 'static,
     cx: &mut Context<SettingsView>,
 ) -> impl IntoElement {
     div()
@@ -393,13 +397,12 @@ impl SettingsView {
         let is_en = s.ui_language.to_lowercase().starts_with("en");
         let lang_code = s.target_language.as_str();
         let lang_label = crate::target_language_display(lang_code);
-        let mic_label = if s.microphone_device_id.trim().is_empty()
-            || s.microphone_device_id == "auto"
-        {
-            "系统默认".to_string()
-        } else {
-            s.microphone_device_id.clone()
-        };
+        let mic_label =
+            if s.microphone_device_id.trim().is_empty() || s.microphone_device_id == "auto" {
+                "系统默认".to_string()
+            } else {
+                s.microphone_device_id.clone()
+            };
         let next_mic = {
             let mut choices = vec!["auto".to_string()];
             choices.extend(self.microphones.iter().cloned());
@@ -751,10 +754,7 @@ impl SettingsView {
                 .filter(|k| !k.trim().is_empty())
                 .cloned()
                 .collect();
-            let first = active_list
-                .first()
-                .map(String::as_str)
-                .unwrap_or(fallback);
+            let first = active_list.first().map(String::as_str).unwrap_or(fallback);
             let is_rec = rec.is_some_and(|r| r.target == target);
             let mut caps = div().flex().flex_row().items_center().gap(px(6.));
             for tok in first.split('+') {
@@ -1042,7 +1042,11 @@ impl SettingsView {
                                 this.send(SettingsCommand::OpenLogin);
                             }))
                             .child(t::label(
-                                if snap.logged_in { "切换账号" } else { "登录有道账号" },
+                                if snap.logged_in {
+                                    "切换账号"
+                                } else {
+                                    "登录有道账号"
+                                },
                                 12.5,
                                 FontWeight::MEDIUM,
                                 t::ink(),
@@ -1085,16 +1089,19 @@ impl SettingsView {
             .flex_col()
             .gap(px(10.))
             .child(
-                row_container("开启桌面悬浮球", Some("在桌面展示小叭哥伙伴（默认关闭以保持极低内存）"))
-                    .child(
-                        div()
-                            .id("tog-pet")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, _| {
-                                this.send(SettingsCommand::FlipToggle(Toggle::DesktopPet));
-                            }))
-                            .child(amber_toggle(s.desktop_pet_enabled)),
-                    ),
+                row_container(
+                    "开启桌面悬浮球",
+                    Some("在桌面展示小叭哥伙伴（默认关闭以保持极低内存）"),
+                )
+                .child(
+                    div()
+                        .id("tog-pet")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.send(SettingsCommand::FlipToggle(Toggle::DesktopPet));
+                        }))
+                        .child(amber_toggle(s.desktop_pet_enabled)),
+                ),
             )
             .child(t::rule())
             .child(
@@ -1216,8 +1223,7 @@ fn result_mode_card(
     hint: &'static str,
     selected: bool,
     pill_accent: Rgba,
-    on_click: impl Fn(&mut SettingsView, &ClickEvent, &mut Window, &mut Context<SettingsView>)
-        + 'static,
+    on_click: impl Fn(&mut SettingsView, &ClickEvent, &mut Window, &mut Context<SettingsView>) + 'static,
     cx: &mut Context<SettingsView>,
 ) -> impl IntoElement {
     div()

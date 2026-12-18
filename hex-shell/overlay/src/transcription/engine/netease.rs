@@ -60,6 +60,10 @@ mod service {
 
     type Outcome<T> = std::result::Result<T, String>;
 
+    /// 登录刚成功的这段时间里网关还报 401，就不再反复弹登录窗口。
+    const LOGIN_GRACE: Duration = Duration::from_secs(2 * 60);
+    static LAST_LOGIN: Mutex<Option<Instant>> = Mutex::new(None);
+
     /// 网易内核是否启用：这个构建默认启用，`HEX_ENGINE=local` 切回本地模型。
     pub(crate) fn enabled() -> bool {
         static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -259,11 +263,32 @@ mod service {
         }
     }
 
+    /// 网关要登录：打开登录窗口并说明接下来做什么。刚登录成功过就不再重复弹，
+    /// 免得登录态明明在、窗口却关不掉。
+    fn relogin() -> String {
+        let fresh = LAST_LOGIN
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some_and(|at| at.elapsed() < LOGIN_GRACE);
+        if fresh {
+            return "登录刚完成，网关仍然不认这个登录态，请稍后再试".to_string();
+        }
+        match open_login() {
+            Login::Opened => "登录窗口已打开，登录后再试一次".to_string(),
+            Login::AlreadyOpen => "请先在登录窗口完成登录".to_string(),
+            Login::Unavailable(error) => format!("登录窗口没能打开：{error}"),
+        }
+    }
+
     /// 把登录线程的结果记进日志：这个宿主没有登录界面去轮询它。
     fn report_login_results() {
         while let Some(result) = login_window::poll_result() {
             let message = match result {
-                LoginResult::Success { message, .. } => message,
+                LoginResult::Success { message, .. } => {
+                    *LAST_LOGIN.lock().unwrap_or_else(|error| error.into_inner()) =
+                        Some(Instant::now());
+                    message
+                }
                 LoginResult::Failed(error) => format!("登录失败: {error}"),
                 LoginResult::Cancelled => "登录窗口被关掉，没有登录".to_string(),
             };
@@ -347,14 +372,7 @@ mod service {
             .await
         {
             Ok(ticket) => Ok(ticket),
-            Err(BsError::Auth(_)) => {
-                let hint = match open_login() {
-                    Login::Opened => "登录窗口已打开，登录后再试一次".to_string(),
-                    Login::AlreadyOpen => "请先在登录窗口完成登录".to_string(),
-                    Login::Unavailable(error) => format!("登录窗口没能打开：{error}"),
-                };
-                Err(format!("需要登录有道账号：{hint}"))
-            }
+            Err(BsError::Auth(_)) => Err(format!("需要登录有道账号：{}", relogin())),
             Err(error) => Err(format!("取票失败: {error}")),
         }
     }

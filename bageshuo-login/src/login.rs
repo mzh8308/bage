@@ -254,13 +254,17 @@ fn run_windows_login(store: &SettingsStore, device_id: &str) -> LoginResult {
     use tao::event::{Event, StartCause, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
     use tao::platform::run_return::EventLoopExtRunReturn;
-    use tao::platform::windows::EventLoopBuilderExtWindows;
+    use tao::platform::windows::{EventLoopBuilderExtWindows, WindowBuilderExtWindows};
     use tao::window::WindowBuilder;
     use wry::{WebContext, WebViewBuilder};
 
     // 登录窗口运行在后台线程：Windows 下必须显式声明 any_thread。
     let mut event_loop: EventLoop<()> = EventLoopBuilder::new().with_any_thread(true).build();
     let window = match WindowBuilder::new()
+        // tao 默认的窗口类名 "Window Class" 和 winit 的一样，而 Hex 的界面框架 Rune
+        // 用的就是 winit。同名类第二次注册会静默失败，建出来的窗口归 winit 的窗口
+        // 过程管，它把 tao 传的创建参数当成自己的结构体解引用，第一条消息进程就崩。
+        .with_window_classname("BageshuoLoginWindow")
         .with_title("登录有道账号")
         .with_inner_size(LogicalSize::new(1020.0, 780.0))
         .with_min_inner_size(LogicalSize::new(860.0, 620.0))

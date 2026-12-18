@@ -2,6 +2,7 @@
 //! 布局基准为 1000×700 窗口、侧栏 203px、内容列 658px（x=268..926）。
 
 use bageshuo_rs::history::{day_label, group_by_day, HistoryEntry};
+use bageshuo_rs::hotkey::HotkeyAction;
 use bageshuo_rs::usage::format_duration;
 use gpui::prelude::*;
 use gpui::{
@@ -547,16 +548,22 @@ fn search_box(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
 
 fn mode_row(
     id: &'static str,
+    action: HotkeyAction,
     title: &'static str,
     subtitle: &'static str,
     icon_path: &'static str,
     keys: Vec<String>,
     credentials_ready: bool,
+    active: bool,
     cx: &mut Context<Root>,
 ) -> impl IntoElement {
     let mut right = div().flex().flex_row().items_center().gap(px(5.));
-    for k in keys {
-        right = right.child(keycap(k));
+    if active {
+        right = right.child(t::label("点击结束", 11.5, FontWeight::SEMIBOLD, t::blue()));
+    } else {
+        for k in keys {
+            right = right.child(keycap(k));
+        }
     }
     div()
         .id(ElementId::Name(SharedString::from(id)))
@@ -574,12 +581,12 @@ fn mode_row(
         .hover(|s| s.bg(t::chip()))
         .on_click(cx.listener(move |this: &mut Root, _: &ClickEvent, _, cx| {
             if credentials_ready {
-                this.model.toast(format!("{title}：按下快捷键即可开始"));
+                this.toggle_dictation(action, cx);
             } else {
                 this.model
                     .toast("尚未配置 BAGESHUO_SECRET，无法连接转写服务");
+                cx.notify();
             }
-            cx.notify();
         }))
         .child(
             div()
@@ -735,21 +742,25 @@ pub fn home(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         .child(div().h(px(18.)).w_full())
         .child(mode_row(
             "home-mode-dictate",
+            HotkeyAction::Polish,
             "口述",
             "将你的想法变成文字",
             "icons/mic.svg",
             polish_keys,
             model.credentials_ready,
+            model.recorder.active,
             cx,
         ))
         .child(div().h(px(10.)).w_full())
         .child(mode_row(
             "home-mode-translate",
+            HotkeyAction::Translate,
             "翻译",
             "地道的专业翻译",
             "icons/translate.svg",
             translate_keys,
             model.credentials_ready,
+            false,
             cx,
         ))
         .child(div().h(px(18.)).w_full())

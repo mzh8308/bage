@@ -294,6 +294,32 @@ impl Runtime {
         err
     }
 
+    /// 以程序方式触发一次听写（点击首页卡片），等同按下全局热键。
+    pub fn start_action(&self, action: HotkeyAction) {
+        if let Ok(guard) = self.active.lock() {
+            if guard.is_some() {
+                return;
+            }
+        }
+        if let Some(tx) = &self.hk_tx {
+            let _ = tx.send(HotkeyEvent::Pressed(action));
+        }
+    }
+
+    /// 请求结束正在进行的听写；仅当该动作正在运行时返回 true。
+    pub fn stop_action(&self, action: HotkeyAction) -> bool {
+        if let Ok(guard) = self.active.lock() {
+            if let Some(active) = guard.as_ref() {
+                if active.action == action {
+                    active.stop.store(true, Ordering::SeqCst);
+                    return true;
+                }
+                return false;
+            }
+        }
+        false
+    }
+
     /// 取消当前正在进行的听写（例如浮层按 Esc）。
     pub fn cancel_active(&self) {
         if let Ok(guard) = self.active.lock() {
@@ -373,7 +399,7 @@ pub fn device_imei(device_id: &str) -> String {
 }
 
 /// 检测系统版本号（`mid`）与屏幕尺寸（`screen`: `宽x高`）。
-fn detect_platform() -> (String, String) {
+pub(crate) fn detect_platform() -> (String, String) {
     let os_version = std::env::var("BAGESHUO_OS_VERSION")
         .ok()
         .map(|v| v.trim().to_string())
@@ -494,6 +520,7 @@ async fn execute(
         } else {
             Some(s.microphone_device_id.clone())
         },
+        pcm_file: None,
     };
 
     let ui_update = ui.clone();

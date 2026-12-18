@@ -39,6 +39,8 @@ pub struct CaptureOptions {
     pub target_rate: u32,
     /// 输入增益系数（耳语模式取 0.5，正常为 1.0）。
     pub gain: f32,
+    /// 自测用：从 PCM16LE/16kHz/单声道文件读帧，代替麦克风采集。
+    pub pcm_file: Option<std::path::PathBuf>,
 }
 
 impl Default for CaptureOptions {
@@ -47,6 +49,7 @@ impl Default for CaptureOptions {
             device_name: None,
             target_rate: SAMPLE_RATE_HZ,
             gain: 1.0,
+            pcm_file: None,
         }
     }
 }
@@ -121,6 +124,9 @@ fn run_capture(
     tx: UnboundedSender<CaptureMessage>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
+    if let Some(path) = options.pcm_file.clone() {
+        return run_pcm_file(&path, tx, stop);
+    }
     let host = cpal::default_host();
     let device = match &options.device_name {
         Some(wanted) => pick_device(&host, wanted)?,
@@ -165,6 +171,36 @@ fn run_capture(
         if let Some(tail) = framer.flush() {
             let _ = tx.send(CaptureMessage::Frame(tail));
         }
+    }
+    Ok(())
+}
+
+/// 自测输入：按真实节奏（40ms/帧）播放 PCM 文件，文件结束即返回（上层据此收尾）。
+fn run_pcm_file(
+    path: &std::path::Path,
+    tx: UnboundedSender<CaptureMessage>,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let data = std::fs::read(path)
+        .map_err(|e| BsError::Audio(format!("读取 PCM 文件失败 {}: {}", path.display(), e)))?;
+    if data.is_empty() {
+        return Err(BsError::Audio("PCM 文件为空".into()));
+    }
+    let _ = tx.send(CaptureMessage::Started {
+        device: format!("PCM 文件 {}", path.display()),
+        sample_rate: SAMPLE_RATE_HZ,
+        channels: 1,
+    });
+    let frame_bytes = crate::protocol::ws::AUDIO_FRAME_BYTES;
+    let frame_ms = crate::protocol::ws::FRAME_DURATION_MS as u64;
+    for chunk in data.chunks(frame_bytes) {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        if tx.send(CaptureMessage::Frame(chunk.to_vec())).is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(frame_ms));
     }
     Ok(())
 }
@@ -275,6 +311,7 @@ mod tests {
             device_name: None,
             target_rate: 44_100,
             gain: 1.0,
+            pcm_file: None,
         };
         assert!(spawn(opts, tx).is_err());
     }

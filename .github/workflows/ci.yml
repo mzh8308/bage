@@ -78,6 +78,9 @@ jobs:
         with:
           workspaces: bageshuo-gpui -> target
       - name: cargo build release (bageshuo-gpui)
+        env:
+          # 静态链接 MSVC CRT：干净 Windows 机器无需预装 VC++ 运行库即可运行。
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked --manifest-path bageshuo-gpui/Cargo.toml
       - name: package portable zip
         shell: pwsh

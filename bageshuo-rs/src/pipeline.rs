@@ -40,6 +40,8 @@ pub struct PipelineConfig {
     pub finalize_timeout: Duration,
     /// 指定输入设备名子串；`None` 用系统默认。
     pub device_name: Option<String>,
+    /// 自测用：用 PCM 文件代替麦克风输入。
+    pub pcm_file: Option<std::path::PathBuf>,
 }
 
 impl Default for PipelineConfig {
@@ -58,6 +60,7 @@ impl Default for PipelineConfig {
             max_duration: Duration::from_secs(120),
             finalize_timeout: Duration::from_secs(8),
             device_name: None,
+            pcm_file: None,
         }
     }
 }
@@ -130,6 +133,7 @@ where
             device_name: config.device_name.clone(),
             target_rate: crate::protocol::ws::SAMPLE_RATE_HZ,
             gain: if config.whisper_mode { 0.5 } else { 1.0 },
+            pcm_file: config.pcm_file.clone(),
         },
         tx,
     )?;

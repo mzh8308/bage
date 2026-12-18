@@ -7,6 +7,7 @@ mod assets;
 mod login_window;
 mod overlay;
 mod runtime;
+mod selftest;
 mod state;
 mod theme;
 mod tray;
@@ -135,6 +136,18 @@ impl Root {
             });
         }
         cx.activate(true);
+    }
+
+    /// 首页卡片点击：开始听写；再次点击结束当前听写。
+    pub(crate) fn toggle_dictation(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
+        if self.model.recorder.active {
+            if !self.runtime.stop_action(action) {
+                self.model.toast("当前正在录音，请先结束当前录音");
+            }
+        } else {
+            self.runtime.start_action(action);
+        }
+        cx.notify();
     }
 
     /// 快捷键改动后重装全局热键监听。
@@ -485,6 +498,10 @@ fn combo_from_keystroke(keystroke: &gpui::Keystroke) -> Option<String> {
 }
 
 fn main() {
+    // 命令行自测：不创建窗口，直接用 PCM 文件跑真实转写链路。
+    if let Some(code) = selftest::maybe_run() {
+        std::process::exit(code);
+    }
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
         let result = cx.open_window(

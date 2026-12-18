@@ -85,11 +85,9 @@ pub fn configure_overlay_window(window: &mut Window) {
                 };
                 // 移除标题栏与可调边框，只保留 WS_POPUP
                 let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                let frame_mask = (WS_CAPTION.0
-                    | WS_THICKFRAME.0
-                    | WS_BORDER.0
-                    | WS_DLGFRAME.0
-                    | WS_SYSMENU.0) as isize;
+                let frame_mask =
+                    (WS_CAPTION.0 | WS_THICKFRAME.0 | WS_BORDER.0 | WS_DLGFRAME.0 | WS_SYSMENU.0)
+                        as isize;
                 let clean_style = (style & !frame_mask) | (WS_POPUP.0 as isize);
                 let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style);
 
@@ -461,7 +459,12 @@ fn render_translate_target_badge(lang_label: &str) -> gpui::AnyElement {
         .bg(rgba(0x0b0c0deb))
         .border_1()
         .border_color(rgba(0x3b3c40ff))
-        .child(t::label("翻译为", 12.0, FontWeight::MEDIUM, rgba(0xd2d3d6ff)))
+        .child(t::label(
+            "翻译为",
+            12.0,
+            FontWeight::MEDIUM,
+            rgba(0xd2d3d6ff),
+        ))
         .child(
             div()
                 .px(px(8.))

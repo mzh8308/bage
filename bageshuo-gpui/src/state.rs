@@ -465,8 +465,8 @@ impl AppModel {
                 self.load_error = Some(format!("读取历史失败：{err}"));
             }
         }
-        self.week_characters = week_characters(&self.entries)
-            .max(self.cloud_week_characters.unwrap_or(0));
+        self.week_characters =
+            week_characters(&self.entries).max(self.cloud_week_characters.unwrap_or(0));
     }
 
     /// 合并云端同步回来的本周字数与热词词典。

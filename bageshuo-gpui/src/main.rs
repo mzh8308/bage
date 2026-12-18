@@ -386,7 +386,7 @@ impl Root {
         if let Ok(mut state) = self.overlay_state.lock() {
             let s = &self.model.settings.settings;
             state.recorder = self.model.recorder.clone();
-            state.target_language_label = target_language_display(&s.target_language).to_string();
+            state.target_language_label = target_language_display(&s.target_language);
             state.show_partial = s.show_live_transcript;
             state.show_dictation_result = s.show_dictation_result;
             state.show_translation_result = s.show_translation_result;
@@ -542,17 +542,17 @@ impl Render for Root {
     }
 }
 
-fn target_language_display(code: &str) -> &str {
+fn target_language_display(code: &str) -> String {
     match code.trim().to_ascii_lowercase().as_str() {
-        "" | "en" | "english" => "英语",
-        "zh" | "zh-cn" | "zh-hans" => "中文",
-        "ja" | "jp" | "japanese" => "日语",
-        "ko" | "kr" | "korean" => "韩语",
-        "fr" | "french" => "法语",
-        "de" | "german" => "德语",
-        "es" | "spanish" => "西班牙语",
-        "ru" | "russian" => "俄语",
-        other => other,
+        "" | "en" | "english" => "英语".to_string(),
+        "zh" | "zh-cn" | "zh-hans" => "中文".to_string(),
+        "ja" | "jp" | "japanese" => "日语".to_string(),
+        "ko" | "kr" | "korean" => "韩语".to_string(),
+        "fr" | "french" => "法语".to_string(),
+        "de" | "german" => "德语".to_string(),
+        "es" | "spanish" => "西班牙语".to_string(),
+        "ru" | "russian" => "俄语".to_string(),
+        other => other.to_string(),
     }
 }
 

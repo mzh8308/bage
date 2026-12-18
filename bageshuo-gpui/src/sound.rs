@@ -87,8 +87,8 @@ fn synthesize_chirp_wav(f_start: f64, f_end: f64) -> Vec<u8> {
         } else {
             0.0
         };
-        let sample = (phase.sin() * gain * i16::MAX as f64)
-            .clamp(i16::MIN as f64, i16::MAX as f64) as i16;
+        let sample =
+            (phase.sin() * gain * i16::MAX as f64).clamp(i16::MIN as f64, i16::MAX as f64) as i16;
         wav.extend_from_slice(&sample.to_le_bytes());
         phase += 2.0 * PI * freq / SAMPLE_RATE as f64;
     }

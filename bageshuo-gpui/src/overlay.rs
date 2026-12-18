@@ -287,7 +287,12 @@ impl Render for OverlayView {
                 .justify_center()
                 .gap(px(6.))
                 .child(thinking_dots(elapsed_ms, is_translate))
-                .child(t::label(format!("思考中{dots}"), 13.0, FontWeight::MEDIUM, accent))
+                .child(t::label(
+                    format!("思考中{dots}"),
+                    13.0,
+                    FontWeight::MEDIUM,
+                    accent,
+                ))
                 .into_any_element()
         } else if active {
             let prompt = match action {
@@ -377,7 +382,12 @@ fn waveform_bars(rms: f32, elapsed_ms: u64, is_translate: bool) -> impl IntoElem
     let weights = [0.55f32, 0.85, 1.0, 0.82, 0.58];
     let phases = [0.0f32, 1.1, 2.2, 3.3, 4.4];
 
-    let mut row = div().flex().flex_row().items_center().gap(px(2.5)).h(px(18.));
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.5))
+        .h(px(18.));
     for (weight, phase) in weights.into_iter().zip(phases) {
         let wave = ((t + phase).sin() * 0.5 + 0.5) * 0.35 + 0.65;
         let base_idle = 4.0 + ((t * 0.6 + phase).sin() * 0.5 + 0.5) * 2.5;
@@ -426,7 +436,12 @@ fn render_quiet_tip_card(cx: &mut Context<OverlayView>) -> gpui::AnyElement {
                 .flex()
                 .flex_row()
                 .items_center()
-                .child(t::label("声音有点轻", 12.0, FontWeight::MEDIUM, rgba(0xd2d3d6ff)))
+                .child(t::label(
+                    "声音有点轻",
+                    12.0,
+                    FontWeight::MEDIUM,
+                    rgba(0xd2d3d6ff),
+                ))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -468,9 +483,14 @@ fn render_live_transcript_card(partial: &str) -> gpui::AnyElement {
         .border_1()
         .border_color(rgba(0x3b3c40ff))
         .child(
-            t::label(partial.trim().to_string(), 12.5, FontWeight::NORMAL, rgba(0xe8eaedff))
-                .truncate()
-                .w_full(),
+            t::label(
+                partial.trim().to_string(),
+                12.5,
+                FontWeight::NORMAL,
+                rgba(0xe8eaedff),
+            )
+            .truncate()
+            .w_full(),
         )
         .into_any_element()
 }
@@ -518,9 +538,14 @@ fn render_result_card(
                 ),
         )
         .child(
-            t::label(text.trim().to_string(), 12.5, FontWeight::NORMAL, rgba(0xe8eaedff))
-                .truncate()
-                .w_full(),
+            t::label(
+                text.trim().to_string(),
+                12.5,
+                FontWeight::NORMAL,
+                rgba(0xe8eaedff),
+            )
+            .truncate()
+            .w_full(),
         )
         .into_any_element()
 }

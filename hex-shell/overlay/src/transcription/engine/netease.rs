@@ -32,6 +32,7 @@ pub(crate) use service::{NeteaseStream, enabled, ensure_login, transcribe_whole}
 
 #[cfg(target_os = "windows")]
 mod service {
+    use std::collections::VecDeque;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -381,10 +382,12 @@ mod service {
     }
 
     /// 等 `utterance.ready`：这之前不能发音频，先到的攒在 `buffered` 里。
+    /// 这期间就松手只记一个标记：音频齐了也照样等 ready，发早了服务端不收。
     async fn await_ready(
         session: &mut RealtimeSession,
         audio: &mut UnboundedReceiver<Feed>,
         buffered: &mut Vec<Vec<f32>>,
+        finished: &mut bool,
     ) -> Outcome<Ready> {
         let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         loop {
@@ -392,8 +395,7 @@ mod service {
                 biased;
                 message = audio.recv() => match message {
                     Some(Feed::Samples(samples)) => buffered.push(samples),
-                    // 还没连上就松手：当作已就绪，让调用方走正常的收尾。
-                    Some(Feed::Finish) => return Ok(Ready::Yes),
+                    Some(Feed::Finish) => *finished = true,
                     None => return Err("听写已取消".into()),
                 },
                 event = tokio::time::timeout_at(deadline, session.next_event()) => {
@@ -480,7 +482,45 @@ mod service {
         }
     }
 
+    /// 票据允许的音频领先实时量，留出余量：卡着上限发，网络抖一下就会超。
+    fn lead(session: &RealtimeSession) -> Duration {
+        let reported = u64::from(session.ticket().audio_policy.max_audio_lead_ms);
+        let allowed = if reported == 0 {
+            MAX_LEAD_MS
+        } else {
+            reported.min(MAX_LEAD_MS)
+        };
+        Duration::from_millis(allowed.saturating_sub(LEAD_MARGIN_MS))
+    }
+
+    /// 把到点的帧发出去，返回下一帧的发送时刻（没有待发的帧就是 `None`）。
+    async fn flush_due(
+        session: &mut RealtimeSession,
+        pending: &mut VecDeque<Vec<u8>>,
+        index: &mut u64,
+        begun: tokio::time::Instant,
+        lead: Duration,
+    ) -> Outcome<Option<tokio::time::Instant>> {
+        while !pending.is_empty() {
+            let due = begun + Duration::from_millis(FRAME_MS * *index).saturating_sub(lead);
+            if due > tokio::time::Instant::now() {
+                return Ok(Some(due));
+            }
+            let frame = pending.pop_front().unwrap_or_default();
+            session
+                .send_audio(&frame)
+                .await
+                .map_err(|error| error.to_string())?;
+            *index += 1;
+        }
+        Ok(None)
+    }
+
     /// 一次实时听写：边收音频边上传，松手后等服务端终态。
+    ///
+    /// 每一帧按"按下起第几帧"定发送时刻，整体只领先实时票据允许的那么多：
+    /// 连接慢，或者松手之后才连上（整段音频一起到），多出来的部分就按实时
+    /// 补着发，不会因为领先太多被服务端拒掉。
     async fn live(
         mut audio: UnboundedReceiver<Feed>,
         shared: &Shared,
@@ -488,15 +528,16 @@ mod service {
         credentials: &Credentials,
     ) -> Outcome<String> {
         let mut buffered: Vec<Vec<f32>> = Vec::new();
+        let mut finished = false;
         let (mut session, reused) = begin(credentials, warm).await?;
-        let mut ready = await_ready(&mut session, &mut audio, &mut buffered).await;
+        let mut ready = await_ready(&mut session, &mut audio, &mut buffered, &mut finished).await;
         if matches!(ready, Ok(Ready::No(_))) && reused {
             // 复用的连接在 ready 之前被服务端收掉（空闲超时、上一句还没收尾）：
             // 换一条新连接，攒下的音频照发。
             session.close().await;
             let (fresh, _) = begin(credentials, warm).await?;
             session = fresh;
-            ready = await_ready(&mut session, &mut audio, &mut buffered).await;
+            ready = await_ready(&mut session, &mut audio, &mut buffered, &mut finished).await;
         }
         match ready {
             Ok(Ready::Yes) => {}
@@ -508,13 +549,11 @@ mod service {
         for samples in buffered.drain(..) {
             pcm.extend(&samples);
         }
-        let frames = pcm.take_frames();
-        if !frames.is_empty() {
-            session
-                .send_audio_batch(&frames)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
+        let mut pending: VecDeque<Vec<u8>> = pcm.take_frames().into();
+        let lead = lead(&session);
+        let begun = tokio::time::Instant::now();
+        let mut index: u64 = 0;
+        let mut ended = false;
 
         let period = session.heartbeat_interval();
         let mut heartbeat =
@@ -524,34 +563,41 @@ mod service {
         let mut deadline: Option<tokio::time::Instant> = None;
         let mut cancelled = false;
         let outcome = loop {
-            tokio::select! {
+            let next_due =
+                match flush_due(&mut session, &mut pending, &mut index, begun, lead).await {
+                    Ok(next_due) => next_due,
+                    Err(error) => break Err(error),
+                };
+            // 音频齐了、也发完了，才告诉服务端这句结束。
+            if finished && !ended && pending.is_empty() {
+                if let Err(error) = session.end_utterance().await {
+                    break Err(error.to_string());
+                }
+                ended = true;
+                deadline = Some(tokio::time::Instant::now() + FINALIZE_TIMEOUT);
+            }
+            let step = tokio::select! {
                 biased;
-                message = audio.recv(), if deadline.is_none() => match message {
+                message = audio.recv(), if !finished => match message {
                     Some(Feed::Samples(samples)) => {
                         pcm.extend(&samples);
-                        let frames = pcm.take_frames();
-                        if !frames.is_empty()
-                            && let Err(error) = session.send_audio_batch(&frames).await
-                        {
-                            break Err(error.to_string());
-                        }
+                        pending.extend(pcm.take_frames());
+                        None
                     }
                     Some(Feed::Finish) => {
-                        if let Some(tail) = pcm.finish()
-                            && let Err(error) = session.send_audio(&tail).await
-                        {
-                            break Err(error.to_string());
+                        if let Some(tail) = pcm.finish() {
+                            pending.push_back(tail);
                         }
-                        if let Err(error) = session.end_utterance().await {
-                            break Err(error.to_string());
-                        }
-                        deadline = Some(tokio::time::Instant::now() + FINALIZE_TIMEOUT);
+                        finished = true;
+                        None
                     }
                     None => {
                         cancelled = true;
-                        break Err("听写已取消".into());
+                        Some(Err("听写已取消".into()))
                     }
                 },
+                // 下一帧到点了：回到循环头把它发出去。
+                _ = expire(next_due), if next_due.is_some() => None,
                 event = session.next_event() => {
                     let event = match event {
                         Ok(event) => event,
@@ -560,23 +606,25 @@ mod service {
                     match event {
                         Some(ServerEvent::TranscriptPartial { full_text, .. }) => {
                             shared.set_partial(full_text);
+                            None
                         }
-                        Some(event) => {
-                            if let Some(result) = terminal(event, &mut transcript) {
-                                break result;
-                            }
-                        }
-                        None => break raw_or(&transcript, || "语音服务连接中断，请重试".into()),
+                        Some(event) => terminal(event, &mut transcript),
+                        None => Some(raw_or(&transcript, || "语音服务连接中断，请重试".into())),
                     }
                 }
                 _ = heartbeat.tick() => {
                     if session.ping().await.is_err() {
-                        break raw_or(&transcript, || "语音服务连接中断，请重试".into());
+                        Some(raw_or(&transcript, || "语音服务连接中断，请重试".into()))
+                    } else {
+                        None
                     }
                 }
                 _ = expire(deadline) => {
-                    break raw_or(&transcript, || "语音服务没有及时返回结果，请重试".into());
+                    Some(raw_or(&transcript, || "语音服务没有及时返回结果，请重试".into()))
                 }
+            };
+            if let Some(outcome) = step {
+                break outcome;
             }
         };
         if cancelled {
@@ -656,13 +704,7 @@ mod service {
             frames.push(tail);
         }
         // 票据限制音频领先实时的量：先领先一段，其余按实时发。
-        let reported = u64::from(session.ticket().audio_policy.max_audio_lead_ms);
-        let allowed = if reported == 0 {
-            MAX_LEAD_MS
-        } else {
-            reported.min(MAX_LEAD_MS)
-        };
-        let lead = Duration::from_millis(allowed.saturating_sub(LEAD_MARGIN_MS));
+        let lead = lead(session);
         let begun = tokio::time::Instant::now();
         for (index, frame) in frames.iter().enumerate() {
             let due = begun + Duration::from_millis(FRAME_MS * index as u64).saturating_sub(lead);
@@ -708,13 +750,16 @@ mod service {
         // 没有实时音频可收：发端握在手里，等 ready 的循环就不会当成取消。
         let (_keep, mut idle) = unbounded_channel::<Feed>();
         let mut none = Vec::new();
-        let mut ready = await_ready(&mut session, &mut idle, &mut none).await;
+        let mut finished = false;
+        let mut ready =
+            await_ready(&mut session, &mut idle, &mut none, &mut finished).await;
         if reused && !matches!(ready, Ok(Ready::Yes)) {
             // 复用的连接在 ready 之前被收掉：换一条新连接再试一次。
             session.close().await;
             let (fresh, _) = begin(credentials, warm).await?;
             session = fresh;
-            ready = await_ready(&mut session, &mut idle, &mut none).await;
+            ready =
+                await_ready(&mut session, &mut idle, &mut none, &mut finished).await;
         }
         let result = match ready {
             Ok(Ready::Yes) => send(&mut session, piece).await,

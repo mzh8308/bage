@@ -129,17 +129,19 @@ fn is_safe_hglobal_format(format: u32) -> bool {
 mod windows_clipboard {
     use std::time::Duration;
 
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
         SetClipboardData,
     };
     use windows::Win32::System::Memory::{
-        GlobalAlloc, GlobalFlags, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock,
-        GMEM_INVALID_HANDLE, GMEM_MOVEABLE,
+        GlobalAlloc, GlobalFlags, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
 
     use super::is_safe_hglobal_format;
+
+    /// `GlobalFlags` 在句柄无效时返回的标记值（Win32 `GMEM_INVALID_HANDLE`）。
+    const GMEM_INVALID_HANDLE: u32 = 0x8000;
 
     /// 单格式快照上限（32 MB），防止超大位图拖慢粘贴或耗尽内存。
     const MAX_FORMAT_BYTES: usize = 32 * 1024 * 1024;

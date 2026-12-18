@@ -1,9 +1,19 @@
 //! 全局热键（P2）：解析 `RightAlt` / `RightAlt+Shift` 一类组合，Windows 下用低级键盘钩子监听。
 //!
-//! 设计取舍：钩子只上报「按下/松开」，是否吞掉按键由上层决定（默认透传，
-//! 避免与中文输入法的 Alt 切换冲突，见蓝图风险 R3）。
+//! 命中已绑定热键（含 RightAlt 单键与组合键）时吞掉对应的按下/连发/松开事件，
+//! 防止裸 RightAlt 触发目标窗口的菜单栏（`SC_KEYMENU`）抢走输入框焦点，
+//! 也防止 `RightAlt+Space` 往输入框打入多余空格或 `RightAlt+Shift` 误切输入法。
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{BsError, Result};
+
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// 录制新快捷键期间临时暂停全局热键拦截，避免已绑定按键被吞掉导致设置页收不到按键。
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
+}
 
 /// 需要修饰键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -376,6 +386,28 @@ mod win {
         bindings: HotkeyBindings,
         active: Option<Active>,
         pending: Option<Pending>,
+        /// 已吞掉按下事件的虚拟键码：连发与松开一并吞掉，防止裸 Alt 激活菜单栏。
+        swallowed_vks: Vec<u16>,
+        /// 物理左右 Alt 按下态（被吞掉时 `GetAsyncKeyState` 不可见，供组合键判定）。
+        right_alt_down: bool,
+        left_alt_down: bool,
+    }
+
+    impl HookState {
+        fn swallow_vk(&mut self, vk: u16) {
+            if !self.swallowed_vks.contains(&vk) {
+                self.swallowed_vks.push(vk);
+            }
+        }
+
+        fn take_swallowed_vk(&mut self, vk: u16) -> bool {
+            if let Some(pos) = self.swallowed_vks.iter().position(|&v| v == vk) {
+                self.swallowed_vks.swap_remove(pos);
+                true
+            } else {
+                false
+            }
+        }
     }
 
     static STATE: OnceLock<Mutex<Option<HookState>>> = OnceLock::new();
@@ -453,7 +485,7 @@ mod win {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if code < 0 {
+        if code < 0 || super::PAUSED.load(super::Ordering::Relaxed) {
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
         let message = wparam.0 as u32;
@@ -493,6 +525,21 @@ mod win {
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         };
 
+        if vk == 0xA5 {
+            hook.right_alt_down = is_down;
+        } else if vk == 0xA4 {
+            hook.left_alt_down = is_down;
+        }
+        if hook.right_alt_down || hook.left_alt_down {
+            modifiers.alt = true;
+        }
+
+        // 长按期间系统产生的按键连发（auto-repeat）：已吞掉的键继续吞掉。
+        if is_down && hook.swallowed_vks.contains(&vk) {
+            drop(guard);
+            return LRESULT(1);
+        }
+
         // 修饰键：用于 RightAlt 前缀组合（如先按 RightAlt 再按 Shift）与松开判定。
         if is_shift || is_ctrl || is_alt_mod || is_win {
             if is_down {
@@ -516,7 +563,9 @@ mod win {
                             );
                             send_press(hook, active.clone());
                             hook.active = Some(active);
-                            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                            hook.swallow_vk(vk);
+                            drop(guard);
+                            return LRESULT(1);
                         }
                     }
                     // 与组合无关的修饰键：恢复单键动作。
@@ -524,15 +573,22 @@ mod win {
                     send_press(hook, pending_active.clone());
                     hook.active = Some(pending_active);
                 }
-            } else if let Some(active) = hook.active.as_ref() {
-                let should_release = (is_shift && active.watch_shift)
-                    || (is_ctrl && active.watch_ctrl)
-                    || (is_win && active.watch_win)
-                    || (is_alt_mod && active.watch_alt);
-                if should_release {
-                    release(hook);
+            } else {
+                if let Some(active) = hook.active.as_ref() {
+                    let should_release = (is_shift && active.watch_shift)
+                        || (is_ctrl && active.watch_ctrl)
+                        || (is_win && active.watch_win)
+                        || (is_alt_mod && active.watch_alt);
+                    if should_release {
+                        release(hook);
+                    }
+                }
+                if hook.take_swallowed_vk(vk) {
+                    drop(guard);
+                    return LRESULT(1);
                 }
             }
+            drop(guard);
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
 
@@ -546,10 +602,15 @@ mod win {
                         hook.active = Some(pending.active);
                     }
                 }
+            } else if hook.take_swallowed_vk(vk) {
+                drop(guard);
+                return LRESULT(1);
             }
+            drop(guard);
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         };
 
+        let mut swallow = false;
         if is_down {
             // 已有等待中的 RightAlt：检查是否构成组合键。
             if let Some(pending) = hook.pending.take() {
@@ -564,7 +625,9 @@ mod win {
                         let active = Active::from_match(&hook.bindings, action, key, chord_mods);
                         send_press(hook, active.clone());
                         hook.active = Some(active);
-                        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                        hook.swallow_vk(vk);
+                        drop(guard);
+                        return LRESULT(1);
                     }
                 }
                 // 不构成组合：恢复单键并按原逻辑处理本次按键。
@@ -574,6 +637,7 @@ mod win {
             }
 
             if hook.active.is_some() {
+                drop(guard);
                 return unsafe { CallNextHookEx(None, code, wparam, lparam) };
             }
 
@@ -591,12 +655,17 @@ mod win {
                             send_press(hook, active.clone());
                             hook.active = Some(active);
                         }
-                        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+                        hook.swallow_vk(vk);
+                        drop(guard);
+                        return LRESULT(1);
                     }
                 }
             }
 
-            activate(hook, key, modifiers);
+            if activate(hook, key, modifiers) {
+                hook.swallow_vk(vk);
+                swallow = true;
+            }
         } else {
             // 等待中的 RightAlt 在组合键形成前松开：按一次点按处理。
             if let Some(pending) = hook.pending.take() {
@@ -612,9 +681,14 @@ mod win {
                     release(hook);
                 }
             }
+            swallow = hook.take_swallowed_vk(vk);
         }
         drop(guard);
-        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        if swallow {
+            LRESULT(1)
+        } else {
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
     }
 
     fn decode_key(vk: u16) -> Option<Key> {
@@ -663,6 +737,9 @@ mod win {
                 bindings,
                 active: None,
                 pending: None,
+                swallowed_vks: Vec::new(),
+                right_alt_down: false,
+                left_alt_down: false,
             });
         }
         unsafe {

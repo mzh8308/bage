@@ -10,11 +10,52 @@ use std::time::Duration;
 use crate::error::{BsError, Result};
 
 /// 粘贴后等待目标程序读取剪贴板的时长，再恢复快照。
-pub const RESTORE_DELAY: Duration = Duration::from_millis(120);
+/// Chrome / Electron / Office 等跨进程读取剪贴板需要约 150–300ms，留足余量。
+pub const RESTORE_DELAY: Duration = Duration::from_millis(350);
+
+/// 写入剪贴板后等待系统通知稳定再发送 Ctrl+V 的短暂停顿。
+#[cfg(windows)]
+const PRE_PASTE_SETTLE: Duration = Duration::from_millis(25);
+
+/// 合成 Ctrl+V 时按下与抬起之间的保持时长，兼容 Electron / Chromium / 游戏等输入栈。
+#[cfg(windows)]
+const KEY_HOLD_DURATION: Duration = Duration::from_millis(15);
+
+/// 恢复外部前台窗口焦点后等待目标输入框重新激活的时长。
+#[cfg(windows)]
+const FOCUS_RESTORE_DELAY: Duration = Duration::from_millis(40);
 
 /// 粘贴前等待用户松开修饰键的最长时间，避免 Ctrl+V 变成 Ctrl+Shift+V / AltGr 组合。
 #[cfg(windows)]
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// 记录当前外部前台窗口句柄（按下全局热键瞬间调用，用于粘贴前防止本进程误抢焦点）。
+/// 若当前前台就是本进程窗口或为空，返回 `None`。
+pub fn capture_foreground_window() -> Option<isize> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == GetCurrentProcessId() {
+                return None;
+            }
+            Some(hwnd.0 as isize)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// 只写入剪贴板。
 pub fn copy_text(text: &str) -> Result<()> {
@@ -29,14 +70,22 @@ pub fn copy_text(text: &str) -> Result<()> {
 ///
 /// 返回值表示是否真的发送了粘贴按键（非 Windows 为 false）。
 pub async fn paste_text(text: &str) -> Result<bool> {
+    paste_text_to(text, None).await
+}
+
+/// 写入剪贴板并向目标窗口触发粘贴：若本进程浮层/主窗意外抢走了焦点，
+/// 先把前台焦点还给按下热键时记录的外部窗口 `target_window`，再合成 `Ctrl+V`。
+pub async fn paste_text_to(text: &str, target_window: Option<isize>) -> Result<bool> {
     if text.trim().is_empty() {
         return Err(BsError::InvalidInput("粘贴内容为空".into()));
     }
     #[cfg(windows)]
     {
         wait_modifiers_released().await;
+        restore_foreground_if_stolen(target_window).await;
         let snapshot = windows_clipboard::snapshot();
         copy_text(text)?;
+        tokio::time::sleep(PRE_PASTE_SETTLE).await;
         let sent = send_ctrl_v();
         if let Some(snapshot) = snapshot {
             // 在独立短生命周期线程里延迟恢复原剪贴板：既不阻塞当前链路进入「已完成」，
@@ -53,8 +102,46 @@ pub async fn paste_text(text: &str) -> Result<bool> {
     }
     #[cfg(not(windows))]
     {
+        let _ = target_window;
         copy_text(text)?;
         Ok(false)
+    }
+}
+
+/// 仅当当前前台窗口为空或落在本进程自己身上时，才把焦点归还给 `target_window`。
+/// 若用户在录音期间主动切到了别的外部应用，则尊重用户的新焦点。
+#[cfg(windows)]
+async fn restore_foreground_if_stolen(target_window: Option<isize>) {
+    let Some(raw) = target_window else {
+        return;
+    };
+    let restored = unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+        };
+        let fg = GetForegroundWindow();
+        let fg_is_ours_or_null = if fg.0.is_null() {
+            true
+        } else {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            pid == GetCurrentProcessId()
+        };
+        if !fg_is_ours_or_null {
+            false
+        } else {
+            let target = HWND(raw as *mut core::ffi::c_void);
+            if IsWindow(target).as_bool() {
+                SetForegroundWindow(target).as_bool()
+            } else {
+                false
+            }
+        }
+    };
+    if restored {
+        tokio::time::sleep(FOCUS_RESTORE_DELAY).await;
     }
 }
 
@@ -90,14 +177,14 @@ pub async fn capture_selected_text() -> Option<String> {
     }
 }
 
-/// 等待 Shift / Alt / Win 等修饰键抬起（最多 400ms），确保 Ctrl+V 不被改写。
+/// 等待 Shift / Ctrl / Alt / Win 等修饰键抬起（最多 300ms），确保 Ctrl+V 不被改写。
 #[cfg(windows)]
 async fn wait_modifiers_released() {
     let deadline = tokio::time::Instant::now() + MODIFIER_RELEASE_TIMEOUT;
     loop {
         let held = unsafe {
-            // 0x10 Shift / 0x12 Alt / 0x5B LWin / 0x5C RWin
-            [0x10, 0x12, 0x5B, 0x5C].into_iter().any(|vk| {
+            // 0x10 Shift / 0x11 Ctrl / 0x12 Alt / 0x5B LWin / 0x5C RWin
+            [0x10, 0x11, 0x12, 0x5B, 0x5C].into_iter().any(|vk| {
                 (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) as u16 & 0x8000)
                     != 0
             })
@@ -243,39 +330,46 @@ fn send_ctrl_v() -> Result<()> {
     send_ctrl_key(windows::Win32::UI::Input::KeyboardAndMouse::VK_V)
 }
 
-/// 合成 Ctrl + 指定键的按下/抬起序列。
+/// 合成 Ctrl + 指定键的按下/抬起序列（带硬件扫描码 + 短暂保持，兼容 Chromium/Electron/Win32）。
 #[cfg(windows)]
 fn send_ctrl_key(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VK_CONTROL,
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_LCONTROL,
     };
 
-    let sequence = [
-        (VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
-        (key, KEYBD_EVENT_FLAGS(0)),
-        (key, KEYEVENTF_KEYUP),
-        (VK_CONTROL, KEYEVENTF_KEYUP),
-    ];
-    let mut inputs: [INPUT; 4] = unsafe { std::mem::zeroed() };
-    for (slot, (vk, flags)) in inputs.iter_mut().zip(sequence.iter()) {
-        slot.r#type = INPUT_KEYBOARD;
-        slot.Anonymous = INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: *vk,
-                wScan: 0,
-                dwFlags: *flags,
-                time: 0,
-                dwExtraInfo: 0,
+    let make_input = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| -> INPUT {
+        let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16 };
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
-        };
-    }
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent != inputs.len() as u32 {
+        }
+    };
+
+    let down = [
+        make_input(VK_LCONTROL, KEYBD_EVENT_FLAGS(0)),
+        make_input(key, KEYBD_EVENT_FLAGS(0)),
+    ];
+    let sent_down = unsafe { SendInput(&down, std::mem::size_of::<INPUT>() as i32) };
+    std::thread::sleep(KEY_HOLD_DURATION);
+    let up = [
+        make_input(key, KEYEVENTF_KEYUP),
+        make_input(VK_LCONTROL, KEYEVENTF_KEYUP),
+    ];
+    let sent_up = unsafe { SendInput(&up, std::mem::size_of::<INPUT>() as i32) };
+    let total = sent_down + sent_up;
+    if total != 4 {
         return Err(BsError::Unsupported(format!(
-            "SendInput 只发送了 {}/{} 个按键事件",
-            sent,
-            inputs.len()
+            "SendInput 只发送了 {}/4 个按键事件",
+            total
         )));
     }
     Ok(())

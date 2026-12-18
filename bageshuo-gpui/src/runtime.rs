@@ -83,6 +83,7 @@ struct Active {
 struct Job {
     settings_store: SettingsStore,
     action: HotkeyAction,
+    target_window: Option<isize>,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     ui_update: mpsc::Sender<UiEvent>,
@@ -271,6 +272,7 @@ impl Runtime {
                                 &job.settings_store,
                                 &mut state,
                                 job.action,
+                                job.target_window,
                                 job.stop.clone(),
                                 job.cancel.clone(),
                                 job.ui_update.clone(),
@@ -351,10 +353,13 @@ impl Runtime {
                         });
                         drop(guard);
 
+                        // 在通知 UI 弹出悬浮窗之前先记录外部前台窗口句柄，供自动粘贴做焦点兜底。
+                        let target_window = bageshuo_rs::clipboard::capture_foreground_window();
                         let _ = events_for_dispatcher.send(UiEvent::Started { action });
                         let job = Job {
                             settings_store: settings_store.clone(),
                             action,
+                            target_window,
                             stop,
                             cancel,
                             ui_update: events_for_dispatcher.clone(),
@@ -787,6 +792,7 @@ async fn execute(
     settings_store: &SettingsStore,
     state: &mut WorkerState,
     action: HotkeyAction,
+    target_window: Option<isize>,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     ui: mpsc::Sender<UiEvent>,
@@ -880,6 +886,7 @@ async fn execute(
                 Some(mic.to_string())
             }
         },
+        target_window,
         pcm_file: None,
     };
 

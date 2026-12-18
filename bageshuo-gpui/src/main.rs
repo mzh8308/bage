@@ -515,7 +515,9 @@ impl Root {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
                 focus: false,
-                show: true,
+                // 先以隐藏状态创建，等 configure_overlay_window 设置 WS_EX_NOACTIVATE 后再
+                // 用 SW_SHOWNOACTIVATE 显示，避免 GPUI 创建窗口时抢夺外部输入框焦点。
+                show: false,
                 kind: WindowKind::PopUp,
                 is_resizable: false,
                 is_movable: true,

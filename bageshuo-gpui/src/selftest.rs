@@ -137,6 +137,7 @@ fn run(pcm: &str, mode: &str, target: Option<&str>) -> bageshuo_rs::Result<Value
             max_duration: Duration::from_secs(60),
             finalize_timeout: Duration::from_secs(12),
             device_name: None,
+            target_window: None,
             pcm_file: Some(std::path::PathBuf::from(pcm)),
         };
 

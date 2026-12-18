@@ -40,6 +40,8 @@ pub struct PipelineConfig {
     pub finalize_timeout: Duration,
     /// 指定输入设备名子串；`None` 用系统默认。
     pub device_name: Option<String>,
+    /// 按下热键瞬间记录的外部前台窗口句柄（Windows HWND），用于防止本进程误抢焦点导致粘贴落空。
+    pub target_window: Option<isize>,
     /// 自测用：用 PCM 文件代替麦克风输入。
     pub pcm_file: Option<std::path::PathBuf>,
 }
@@ -60,6 +62,7 @@ impl Default for PipelineConfig {
             max_duration: Duration::from_secs(120),
             finalize_timeout: Duration::from_secs(8),
             device_name: None,
+            target_window: None,
             pcm_file: None,
         }
     }
@@ -202,7 +205,7 @@ where
     let mut paste_error = None;
     if config.auto_paste {
         // 先粘贴再写库：写库失败也不影响已经识别出的文本输出。
-        match crate::clipboard::paste_text(&outcome.output).await {
+        match crate::clipboard::paste_text_to(&outcome.output, config.target_window).await {
             Ok(_) => on_update(PipelineUpdate::Pasted),
             Err(err) => paste_error = Some(err),
         }

@@ -756,14 +756,17 @@ impl AppModel {
     /// 开始录制快捷键：`append=false` 替换当前绑定，`true` 追加一个组合。
     pub fn start_hotkey_record(&mut self, target: HotkeyTarget, append: bool) {
         self.recording_hotkey = Some(HotkeyRecording { target, append });
+        bageshuo_rs::hotkey::set_paused(true);
     }
 
     pub fn cancel_hotkey_record(&mut self) {
         self.recording_hotkey = None;
+        bageshuo_rs::hotkey::set_paused(false);
     }
 
     /// 把录制到的快捷键写入设置并落盘；成功返回 `true`（调用方负责重载热键监听）。
     pub fn apply_hotkey(&mut self, combo: &str) -> bool {
+        bageshuo_rs::hotkey::set_paused(false);
         let Some(recording) = self.recording_hotkey.take() else {
             return false;
         };

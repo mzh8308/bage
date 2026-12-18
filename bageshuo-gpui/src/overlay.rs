@@ -78,10 +78,11 @@ pub fn configure_overlay_window(window: &mut Window) {
             unsafe {
                 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-                    HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+                    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+                    GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_BORDER, WS_CAPTION,
+                    WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                    WS_SYSMENU, WS_THICKFRAME,
                 };
                 // 移除标题栏与可调边框，只保留 WS_POPUP
                 let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -121,6 +122,7 @@ pub fn configure_overlay_window(window: &mut Window) {
                     core::mem::size_of::<u32>() as u32,
                 );
 
+                // WS_EX_NOACTIVATE 已就绪，再以不激活方式置顶并显示，绝不抢走外部输入框光标。
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -128,8 +130,9 @@ pub fn configure_overlay_window(window: &mut Window) {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                 );
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
         }
     }

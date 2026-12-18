@@ -8,12 +8,14 @@ mod login_window;
 mod overlay;
 mod runtime;
 mod selftest;
+mod settings_window;
 mod sound;
 mod state;
 mod theme;
 mod tray;
 mod views;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +30,7 @@ use gpui::{
 };
 use overlay::{OverlayCommand, OverlayState, OverlayView};
 use runtime::{Runtime, UiEvent};
+use settings_window::{SettingsCommand, SettingsSnapshot, SettingsView};
 use state::{AppModel, Page, Recorder};
 use tray::{Tray, TrayEvent};
 
@@ -38,6 +41,9 @@ pub struct Root {
     overlay: Option<WindowHandle<OverlayView>>,
     overlay_state: Arc<Mutex<OverlayState>>,
     overlay_gen: u64,
+    settings_win: Option<WindowHandle<SettingsView>>,
+    settings_state: Arc<Mutex<SettingsSnapshot>>,
+    has_toast: Arc<AtomicBool>,
     main_handle: Option<AnyWindowHandle>,
 }
 
@@ -49,7 +55,7 @@ impl Root {
             model.toast(err.clone());
         }
 
-        // 轮询后台事件（热键 / 听写链路）、浮层交互指令与托盘事件，在主线程更新状态。
+        // 轮询后台事件（热键 / 听写链路）、浮层与设置窗指令及托盘事件，在主线程更新状态。
         let events = runtime.events.clone();
         let mut tray = Tray::start();
         let (overlay_cmd_tx, overlay_cmd_rx) = mpsc::channel::<OverlayCommand>();
@@ -57,17 +63,28 @@ impl Root {
             cmd_tx: Some(overlay_cmd_tx),
             ..Default::default()
         }));
+        let (settings_cmd_tx, settings_cmd_rx) = mpsc::channel::<SettingsCommand>();
+        let settings_state = Arc::new(Mutex::new(SettingsSnapshot {
+            settings: model.settings.clone(),
+            logged_in: model.logged_in,
+            account_name: model.account_name.clone(),
+            avatar_initial: model.avatar_initial.clone(),
+            recording_hotkey: model.recording_hotkey,
+            cmd_tx: Some(settings_cmd_tx),
+        }));
+        let has_toast = Arc::new(AtomicBool::new(model.toast.is_some()));
+        let has_toast_poll = has_toast.clone();
         let overlay_state_poll = overlay_state.clone();
         cx.spawn(async move |this, cx| loop {
             let overlay_tick = overlay_state_poll
                 .lock()
                 .map(|s| s.recorder.active)
                 .unwrap_or(false);
-            // 录音/整理期间 16ms（~60fps）刷新波形与动画，空闲时 50ms 降功耗。
+            // 录音/整理期间 16ms（~60fps）刷新波形，空闲时 120ms 且零主线程 read_with 唤醒，降空闲 CPU 至 < 1%。
             let poll_interval = if overlay_tick {
                 Duration::from_millis(16)
             } else {
-                Duration::from_millis(50)
+                Duration::from_millis(120)
             };
             cx.background_executor().timer(poll_interval).await;
             let batch: Vec<UiEvent> = {
@@ -83,6 +100,10 @@ impl Root {
             while let Ok(cmd) = overlay_cmd_rx.try_recv() {
                 overlay_cmds.push(cmd);
             }
+            let mut settings_cmds = Vec::new();
+            while let Ok(cmd) = settings_cmd_rx.try_recv() {
+                settings_cmds.push(cmd);
+            }
             let tray_events = tray.poll();
             let mut login_results = Vec::new();
             while let Some(result) = login_window::poll_result() {
@@ -96,12 +117,10 @@ impl Root {
                 .lock()
                 .map(|s| s.recorder.active)
                 .unwrap_or(false);
-            // 提示条 3 秒后自动消失：存在提示时也进入主线程更新，过期后重绘去掉提示条。
-            let toast_pending = this
-                .read_with(cx, |root, _| root.model.toast.is_some())
-                .unwrap_or(false);
+            let toast_pending = has_toast_poll.load(Ordering::Relaxed);
             if batch.is_empty()
                 && overlay_cmds.is_empty()
+                && settings_cmds.is_empty()
                 && tray_events.is_empty()
                 && login_results.is_empty()
                 && !overlay_tick
@@ -119,16 +138,28 @@ impl Root {
                 for cmd in overlay_cmds {
                     root.on_overlay_command(cmd, cx);
                 }
+                for cmd in settings_cmds {
+                    root.on_settings_command(cmd, cx);
+                }
                 for event in batch {
                     root.on_runtime_event(event, cx);
                 }
                 for result in login_results {
+                    let succeeded = matches!(result, login_window::LoginResult::Success { .. });
                     root.model.on_login_result(result);
+                    if succeeded {
+                        root.runtime
+                            .trigger_cloud_sync(root.model.settings_store.clone());
+                    }
+                    root.sync_settings_window(cx);
+                    cx.notify();
                 }
                 if overlay_tick {
                     root.refresh_overlay(cx);
                 }
-                if toast_pending && root.model.toast_message().is_none() {
+                let still_toast = root.model.toast_message().is_some();
+                root.has_toast.store(still_toast, Ordering::Relaxed);
+                if toast_pending && !still_toast {
                     cx.notify();
                 }
             });
@@ -145,6 +176,9 @@ impl Root {
             overlay: None,
             overlay_state,
             overlay_gen: 0,
+            settings_win: None,
+            settings_state,
+            has_toast,
             main_handle: None,
         }
     }
@@ -168,6 +202,131 @@ impl Root {
         } else if !self.runtime.start_action(action) {
             self.model.toast("当前正在录音，请先结束当前录音");
         }
+        cx.notify();
+    }
+
+    /// 打开独立设置窗口（单例：已打开则前置并刷新）。
+    pub(crate) fn open_settings_window(&mut self, cx: &mut Context<Self>) {
+        self.sync_settings_window(cx);
+        if let Some(handle) = self.settings_win {
+            let alive = handle
+                .update(cx, |_, window, cx| {
+                    tray::show_window(window);
+                    cx.notify();
+                })
+                .is_ok();
+            if alive {
+                return;
+            }
+            self.settings_win = None;
+        }
+        let state = self.settings_state.clone();
+        let bounds = Bounds::centered(
+            None,
+            size(
+                px(settings_window::SETTINGS_W),
+                px(settings_window::SETTINGS_H),
+            ),
+            cx,
+        );
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("网易叭哥说设置".into()),
+                    ..Default::default()
+                }),
+                focus: true,
+                show: true,
+                is_resizable: false,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|cx| SettingsView::new(state, cx)),
+        );
+        if let Ok(handle) = opened {
+            self.settings_win = Some(handle);
+        }
+    }
+
+    fn sync_settings_window(&self, cx: &mut Context<Self>) {
+        if let Ok(mut s) = self.settings_state.lock() {
+            s.settings = self.model.settings.clone();
+            s.logged_in = self.model.logged_in;
+            s.account_name = self.model.account_name.clone();
+            s.avatar_initial = self.model.avatar_initial.clone();
+            s.recording_hotkey = self.model.recording_hotkey;
+        }
+        if let Some(handle) = &self.settings_win {
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+
+    fn on_settings_command(&mut self, cmd: SettingsCommand, cx: &mut Context<Self>) {
+        match cmd {
+            SettingsCommand::FlipToggle(toggle) => self.model.flip_toggle(toggle),
+            SettingsCommand::SetTheme(theme) => {
+                self.model.settings.settings.theme = theme;
+                self.model.persist_settings();
+            }
+            SettingsCommand::SetUiLanguage(lang) => self.model.set_ui_language(&lang),
+            SettingsCommand::SetTargetLanguage(lang) => {
+                self.model.settings.settings.target_language = lang;
+                self.model.persist_settings();
+            }
+            SettingsCommand::SetRemoveTrailingPeriod(remove) => {
+                self.model.settings.settings.remove_trailing_period = remove;
+                self.model.persist_settings();
+            }
+            SettingsCommand::SetResultDisplay {
+                dictation,
+                translation,
+            } => {
+                self.model.settings.settings.show_dictation_result = dictation;
+                self.model.settings.settings.show_translation_result = translation;
+                self.model.persist_settings();
+            }
+            SettingsCommand::SetMuteOtherAudio(mute) => {
+                self.model.settings.settings.mute_other_audio_during_input = mute;
+                self.model.persist_settings();
+            }
+            SettingsCommand::SetMicrophone(mic) => {
+                self.model.settings.settings.microphone_device_id = mic;
+                self.model.persist_settings();
+            }
+            SettingsCommand::TestSound => {
+                state::play_start_cue();
+            }
+            SettingsCommand::StartHotkeyRecord { target, append } => {
+                self.model.start_hotkey_record(target, append);
+            }
+            SettingsCommand::ApplyHotkeyCombo(combo) => {
+                if self.model.apply_hotkey(&combo) {
+                    self.reload_hotkeys(cx);
+                }
+            }
+            SettingsCommand::CancelHotkeyRecord => {
+                self.model.cancel_hotkey_record();
+            }
+            SettingsCommand::OpenLogin => {
+                self.model.open_login();
+            }
+            SettingsCommand::RefreshAccountAndSync => {
+                self.model.refresh_account_with_feedback();
+                self.runtime
+                    .trigger_cloud_sync(self.model.settings_store.clone());
+            }
+            SettingsCommand::Logout => {
+                self.model.logout_account();
+            }
+            SettingsCommand::SetPetSize(sz) => {
+                self.model.settings.settings.desktop_pet_size = sz;
+                self.model.persist_settings();
+            }
+        }
+        self.has_toast
+            .store(self.model.toast.is_some(), Ordering::Relaxed);
+        self.sync_overlay();
+        self.sync_settings_window(cx);
         cx.notify();
     }
 
@@ -466,6 +625,7 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toast = self.model.toast_message();
+        self.has_toast.store(toast.is_some(), Ordering::Relaxed);
         let page = self.model.page;
         let content = match page {
             Page::Home => views::home(&self.model, cx).into_any_element(),
@@ -542,7 +702,7 @@ impl Render for Root {
     }
 }
 
-fn target_language_display(code: &str) -> String {
+pub(crate) fn target_language_display(code: &str) -> String {
     match code.trim().to_ascii_lowercase().as_str() {
         "" | "en" | "english" => "英语".to_string(),
         "zh" | "zh-cn" | "zh-hans" => "中文".to_string(),
@@ -595,7 +755,7 @@ fn normalize_hotkey_key(raw: &str) -> Option<String> {
 }
 
 /// 把 GPUI 按键事件转成设置里的快捷键文本（如 `Ctrl+Alt+Space`）。
-fn combo_from_keystroke(keystroke: &gpui::Keystroke) -> Option<String> {
+pub(crate) fn combo_from_keystroke(keystroke: &gpui::Keystroke) -> Option<String> {
     let key = normalize_hotkey_key(&keystroke.key)?;
     let m = &keystroke.modifiers;
     let mut parts: Vec<String> = Vec::new();

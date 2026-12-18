@@ -271,6 +271,8 @@ pub struct AppModel {
     pub week_characters: i64,
     /// 云端同步回来的本周字数（取与本地统计的较大值，保证云端多端字数一致）。
     pub cloud_week_characters: Option<i64>,
+    /// 云端使用情况总览（`/api/v1/usage/overview`）。
+    pub cloud_overview: Option<crate::runtime::CloudUsageOverview>,
     /// 云端同步回来的热词（手动添加 / 自动识别）。
     pub cloud_manual_words: Vec<String>,
     pub cloud_auto_words: Vec<String>,
@@ -311,6 +313,7 @@ impl AppModel {
             logged_in: false,
             week_characters: 0,
             cloud_week_characters: None,
+            cloud_overview: None,
             cloud_manual_words: Vec::new(),
             cloud_auto_words: Vec::new(),
             search_active: false,
@@ -469,11 +472,15 @@ impl AppModel {
             week_characters(&self.entries).max(self.cloud_week_characters.unwrap_or(0));
     }
 
-    /// 合并云端同步回来的本周字数与热词词典。
+    /// 合并云端同步回来的使用总览、本周字数与热词词典。
     pub fn apply_cloud_sync(&mut self, data: crate::runtime::CloudSyncData) {
         if let Some(cloud_chars) = data.weekly_characters {
             self.cloud_week_characters = Some(cloud_chars);
             self.week_characters = self.week_characters.max(cloud_chars);
+        }
+        if let Some(ov) = data.overview {
+            self.week_characters = self.week_characters.max(ov.weekly_chars);
+            self.cloud_overview = Some(ov);
         }
         if !data.hot_words.is_empty() {
             let mut manual = Vec::new();
@@ -896,6 +903,7 @@ mod tests {
             logged_in: false,
             week_characters: 0,
             cloud_week_characters: None,
+            cloud_overview: None,
             cloud_manual_words: Vec::new(),
             cloud_auto_words: Vec::new(),
             search_active: false,

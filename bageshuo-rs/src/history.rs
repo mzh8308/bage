@@ -155,7 +155,10 @@ fn longest_natural_string(value: &Value, depth: usize) -> Option<String> {
         if t.len() < 2 || t.starts_with("http") || t.contains("://") {
             return;
         }
-        // uuid / 纯十六进制 / 纯 ASCII 标识符跳过
+        // uuid / 路径 / 纯十六进制 / 纯 ASCII 标识符跳过
+        if t.contains('/') || t.contains('\\') || t.starts_with("account-") {
+            return;
+        }
         if t.len() >= 32 && t.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
             return;
         }
@@ -174,7 +177,14 @@ fn longest_natural_string(value: &Value, depth: usize) -> Option<String> {
         Value::Object(map) => {
             for (key, inner) in map {
                 let lower = key.to_ascii_lowercase();
-                if lower == "id" || lower.ends_with("id") || lower == "traceid" {
+                if lower == "id"
+                    || lower.ends_with("id")
+                    || lower == "traceid"
+                    || lower.contains("file")
+                    || lower.contains("path")
+                    || lower.contains("audio")
+                    || lower == "account"
+                {
                     continue;
                 }
                 if let Some(found) = longest_natural_string(inner, depth + 1) {

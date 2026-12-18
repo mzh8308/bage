@@ -25,10 +25,28 @@ pub struct CloudHotWord {
     pub is_auto: bool,
 }
 
-/// 启动或登录后从云端同步的账号数据（本周字数 + 云端热词）。
+/// 云端使用情况汇总（对齐官方 `/api/v1/usage/overview`）。
+#[derive(Debug, Clone, Default)]
+pub struct CloudUsageOverview {
+    pub weekly_chars: i64,
+    pub weekly_dictate_chars: i64,
+    pub weekly_translate_chars: i64,
+    pub total_chars: i64,
+    pub total_duration_ms: i64,
+    pub completed_count: i64,
+    pub avg_speed: i64,
+    pub speed_improvement_pct: i64,
+    pub active_days: i64,
+    pub longest_streak: i64,
+    /// `(YYYY-MM-DD, chars)` 每日打卡计数。
+    pub daily: Vec<(String, i64)>,
+}
+
+/// 启动或登录后从云端同步的账号数据（使用总览 + 本周字数 + 云端热词）。
 #[derive(Debug, Clone, Default)]
 pub struct CloudSyncData {
     pub weekly_characters: Option<i64>,
+    pub overview: Option<CloudUsageOverview>,
     pub hot_words: Vec<CloudHotWord>,
 }
 
@@ -44,15 +62,21 @@ pub enum UiEvent {
         output: Option<String>,
         error: Option<String>,
     },
-    /// 云端信息同步完成（本周字数、热词词典）。
+    /// 云端信息同步完成（使用情况总览、本周字数、热词词典）。
     CloudSynced(CloudSyncData),
 }
+
+/// 短按/长按分界阈值：按住短于 400ms 松开进入免手持（再次短按结束）；长于 400ms 松开即结束。
+const TAP_THRESHOLD: Duration = Duration::from_millis(400);
 
 /// 正在进行的会话控制句柄。
 struct Active {
     action: HotkeyAction,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    pressed_at: std::time::Instant,
+    /// 是否处于「短按开始、再次短按结束」免手持锁定态。
+    latched: bool,
 }
 
 /// 串行听写任务（交给常驻工作线程）。
@@ -66,6 +90,12 @@ struct Job {
     active: Arc<Mutex<Option<Active>>>,
 }
 
+/// 工作线程任务类型：语音听写或云端信息同步。
+enum WorkerTask {
+    Dictate(Job),
+    SyncCloud(SettingsStore),
+}
+
 /// 后台运行时句柄（持有 tokio 运行时与热键监听器生命周期）。
 pub struct Runtime {
     /// UI 线程轮询事件用。
@@ -73,6 +103,8 @@ pub struct Runtime {
     /// 热键不可用时的提示（非 Windows 或安装失败）。
     pub hotkey_error: Option<String>,
     active: Arc<Mutex<Option<Active>>>,
+    /// 工作线程任务发送端（供登录后主动触发云端同步）。
+    worker_tx: Option<mpsc::Sender<WorkerTask>>,
     /// 热键事件发送端（重装监听器时复用）。
     hk_tx: Option<tokio::sync::mpsc::UnboundedSender<HotkeyEvent>>,
     listener: Option<HotkeyListener>,
@@ -177,6 +209,7 @@ impl Runtime {
                     events: Arc::new(Mutex::new(events_rx)),
                     hotkey_error: Some(format!("后台运行时启动失败：{err}")),
                     active,
+                    worker_tx: None,
                     hk_tx: None,
                     listener: None,
                     _tokio: None,
@@ -184,10 +217,10 @@ impl Runtime {
             }
         };
 
-        // 常驻听写工作线程：拥有自己的 current-thread 运行时，串行消费听写任务。
+        // 常驻听写工作线程：拥有自己的 current-thread 运行时，串行消费听写与同步任务。
         // HistoryStore 内部含 `RefCell`（!Sync），放在独立线程里可以跨任务复用连接；
         // 同时复用并保活 WebSocket 长连接（预热 + 15s 心跳），省去每次按键取票与握手耗时。
-        let (job_tx, job_rx) = mpsc::channel::<Job>();
+        let (task_tx, task_rx) = mpsc::channel::<WorkerTask>();
         let warmup_settings = settings_store.clone();
         let sync_ui_tx = events_tx.clone();
         let worker = std::thread::Builder::new()
@@ -199,20 +232,22 @@ impl Runtime {
                 {
                     Ok(rt) => rt,
                     Err(err) => {
-                        while let Ok(job) = job_rx.recv() {
-                            finish_job(
-                                &job,
-                                UiEvent::Finished {
-                                    output: None,
-                                    error: Some(format!("听写运行时启动失败：{err}")),
-                                },
-                            );
+                        while let Ok(task) = task_rx.recv() {
+                            if let WorkerTask::Dictate(job) = task {
+                                finish_job(
+                                    &job,
+                                    UiEvent::Finished {
+                                        output: None,
+                                        error: Some(format!("听写运行时启动失败：{err}")),
+                                    },
+                                );
+                            }
                         }
                         return;
                     }
                 };
                 let mut state = WorkerState::default();
-                // 启动时静默预热一条 WS 长连接，并同步云端周字数与热词（仅在已登录时执行）。
+                // 启动时静默同步云端使用总览与热词，并预热一条 WS 长连接（仅在已登录时执行）。
                 rt.block_on(async {
                     if let Some(data) = sync_cloud_data(&warmup_settings, &mut state).await {
                         let _ = sync_ui_tx.send(UiEvent::CloudSynced(data));
@@ -220,8 +255,18 @@ impl Runtime {
                     prewarm_session(&warmup_settings, &mut state).await;
                 });
                 loop {
-                    match job_rx.recv_timeout(Duration::from_secs(15)) {
-                        Ok(job) => {
+                    match task_rx.recv_timeout(Duration::from_secs(15)) {
+                        Ok(WorkerTask::SyncCloud(store)) => {
+                            rt.block_on(async {
+                                if let Some(data) = sync_cloud_data(&store, &mut state).await {
+                                    let _ = sync_ui_tx.send(UiEvent::CloudSynced(data));
+                                }
+                                if state.session.is_none() {
+                                    prewarm_session(&store, &mut state).await;
+                                }
+                            });
+                        }
+                        Ok(WorkerTask::Dictate(job)) => {
                             let outcome = rt.block_on(execute(
                                 &job.settings_store,
                                 &mut state,
@@ -230,6 +275,13 @@ impl Runtime {
                                 job.cancel.clone(),
                                 job.ui_update.clone(),
                             ));
+                            let succeeded = matches!(
+                                &outcome,
+                                UiEvent::Finished {
+                                    output: Some(_),
+                                    error: None
+                                }
+                            );
                             finish_job(&job, outcome);
                             // 通知 UI 完成后，在后台排空服务端 audio.stored / utterance.completed 尾包，
                             // 确保下一句复用该 WS 时不会遇到 UTTERANCE_ALREADY_ACTIVE。
@@ -239,6 +291,13 @@ impl Runtime {
                                 if !clean {
                                     state.session = None;
                                     rt.block_on(prewarm_session(&job.settings_store, &mut state));
+                                }
+                            }
+                            if succeeded {
+                                if let Some(data) =
+                                    rt.block_on(sync_cloud_data(&job.settings_store, &mut state))
+                                {
+                                    let _ = sync_ui_tx.send(UiEvent::CloudSynced(data));
                                 }
                             }
                         }
@@ -255,10 +314,11 @@ impl Runtime {
                     }
                 }
             });
-        let job_tx = match worker {
-            Ok(_handle) => Some(job_tx),
+        let worker_tx = match worker {
+            Ok(_handle) => Some(task_tx),
             Err(_) => None,
         };
+        let worker_tx_for_dispatcher = worker_tx.clone();
 
         let (hk_tx, mut hk_rx) = tokio::sync::mpsc::unbounded_channel();
         let (listener, hotkey_error) = install_listener(settings, hk_tx.clone());
@@ -273,7 +333,11 @@ impl Runtime {
                             Ok(g) => g,
                             Err(_) => continue,
                         };
-                        if guard.is_some() {
+                        if let Some(active) = guard.as_ref() {
+                            // 免手持（短按开始）状态下再次按下热键 → 立即结束录音。
+                            if active.latched {
+                                active.stop.store(true, Ordering::SeqCst);
+                            }
                             continue;
                         }
                         let stop = Arc::new(AtomicBool::new(false));
@@ -282,6 +346,8 @@ impl Runtime {
                             action,
                             stop: stop.clone(),
                             cancel: cancel.clone(),
+                            pressed_at: std::time::Instant::now(),
+                            latched: false,
                         });
                         drop(guard);
 
@@ -295,7 +361,10 @@ impl Runtime {
                             ui_final: events_for_dispatcher.clone(),
                             active: active_for_dispatcher.clone(),
                         };
-                        match job_tx.as_ref().and_then(|tx| tx.send(job).ok()) {
+                        match worker_tx_for_dispatcher
+                            .as_ref()
+                            .and_then(|tx| tx.send(WorkerTask::Dictate(job)).ok())
+                        {
                             Some(()) => {}
                             None => {
                                 if let Ok(mut guard) = active_for_dispatcher.lock() {
@@ -309,10 +378,18 @@ impl Runtime {
                         }
                     }
                     HotkeyEvent::Released(action) => {
-                        if let Ok(guard) = active_for_dispatcher.lock() {
-                            if let Some(active) = guard.as_ref() {
-                                if active.action == action {
-                                    active.stop.store(true, Ordering::SeqCst);
+                        if let Ok(mut guard) = active_for_dispatcher.lock() {
+                            if let Some(active) = guard.as_mut() {
+                                if active.action == action && !active.stop.load(Ordering::SeqCst) {
+                                    if !active.latched
+                                        && active.pressed_at.elapsed() < TAP_THRESHOLD
+                                    {
+                                        // 短按松开：锁定为免手持录音，再次短按热键或点击胶囊结束。
+                                        active.latched = true;
+                                    } else if !active.latched {
+                                        // 长按松开：立即结束录音。
+                                        active.stop.store(true, Ordering::SeqCst);
+                                    }
                                 }
                             }
                         }
@@ -325,9 +402,17 @@ impl Runtime {
             events: Arc::new(Mutex::new(events_rx)),
             hotkey_error,
             active,
+            worker_tx,
             hk_tx: Some(hk_tx),
             listener,
             _tokio: Some(tokio_rt),
+        }
+    }
+
+    /// 主动触发一次云端同步（登录后、点击刷新或切换账号时调用）。
+    pub fn trigger_cloud_sync(&self, settings_store: SettingsStore) {
+        if let Some(tx) = &self.worker_tx {
+            let _ = tx.send(WorkerTask::SyncCloud(settings_store));
         }
     }
 
@@ -465,22 +550,104 @@ async fn sync_cloud_data(
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     let mut data = CloudSyncData::default();
-    if let Ok(weekly) = client.fetch_weekly_usage(&ctx, &meta, now_ms).await {
-        data.weekly_characters = extract_weekly_characters(&weekly);
+    let today = chrono::Local::now().date_naive();
+    let from_str = (today - chrono::Duration::days(90))
+        .format("%Y-%m-%d")
+        .to_string();
+    let to_str = (today + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    if let Ok(ov) = client
+        .fetch_usage_overview(&ctx, &meta, now_ms, &from_str, &to_str)
+        .await
+    {
+        if let Some(parsed) = parse_usage_overview(&ov) {
+            data.weekly_characters = Some(parsed.weekly_chars);
+            data.overview = Some(parsed);
+        }
+    }
+    if data.weekly_characters.is_none() {
+        if let Ok(weekly) = client.fetch_weekly_usage(&ctx, &meta, now_ms).await {
+            data.weekly_characters = extract_weekly_characters(&weekly);
+        }
     }
     if let Ok(hw) = client.fetch_hot_words(&ctx, &meta, now_ms).await {
         data.hot_words = extract_hot_words(&hw);
     }
-    if data.weekly_characters.is_some() || !data.hot_words.is_empty() {
+    if data.weekly_characters.is_some() || data.overview.is_some() || !data.hot_words.is_empty() {
         Some(data)
     } else {
         None
     }
 }
 
+fn parse_usage_overview(v: &serde_json::Value) -> Option<CloudUsageOverview> {
+    let weekly_input = v.get("weeklyInput")?;
+    let weekly_chars = weekly_input.get("asrChars").and_then(|x| x.as_i64())?;
+    let mut weekly_dictate = 0i64;
+    let mut weekly_translate = 0i64;
+    if let Some(arr) = weekly_input.get("byType").and_then(|x| x.as_array()) {
+        for item in arr {
+            let kind = item.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            let used = item.get("used").and_then(|x| x.as_i64()).unwrap_or(0);
+            if kind == "POLISH" {
+                weekly_dictate = used;
+            } else if kind == "TRANSLATE" {
+                weekly_translate = used;
+            }
+        }
+    }
+    let all = v.get("lifetime").and_then(|l| l.get("all"));
+    let act = v.get("activity").and_then(|a| a.get("all"));
+    let mut daily = Vec::new();
+    if let Some(arr) = v.get("daily").and_then(|x| x.as_array()) {
+        for item in arr {
+            if let Some(date) = item.get("date").and_then(|x| x.as_str()) {
+                let chars = item.get("asrChars").and_then(|x| x.as_i64()).unwrap_or(0);
+                daily.push((date.to_string(), chars));
+            }
+        }
+    }
+    Some(CloudUsageOverview {
+        weekly_chars,
+        weekly_dictate_chars: weekly_dictate,
+        weekly_translate_chars: weekly_translate,
+        total_chars: all
+            .and_then(|x| x.get("asrChars"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        total_duration_ms: all
+            .and_then(|x| x.get("speechDurationMs"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        completed_count: all
+            .and_then(|x| x.get("completedCount"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        avg_speed: all
+            .and_then(|x| x.get("averageSpeedCharsPerMinute"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        speed_improvement_pct: all
+            .and_then(|x| x.get("speedImprovementPercent"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        active_days: act
+            .and_then(|x| x.get("activeDays"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        longest_streak: act
+            .and_then(|x| x.get("longestStreakDays"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0),
+        daily,
+    })
+}
+
 fn extract_weekly_characters(v: &serde_json::Value) -> Option<i64> {
     for key in [
         "usedChars",
+        "asrChars",
         "weeklyCharacters",
         "usedCharacters",
         "characters",
@@ -519,14 +686,15 @@ fn extract_hot_words(v: &serde_json::Value) -> Vec<CloudHotWord> {
         let Some(word) = word else {
             continue;
         };
-        let source = item
-            .get("source")
+        // 官方 /api/v1/hot-words 用 addSource: "AUTO" | "MANUAL" 区分自动识别与手动添加。
+        let add_source = item
+            .get("addSource")
             .or_else(|| item.get("origin"))
             .or_else(|| item.get("addType"))
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let is_auto = source.contains("auto") || source.contains("suggest");
+        let is_auto = add_source.contains("auto") || add_source.contains("suggest");
         out.push(CloudHotWord {
             word: word.to_string(),
             is_auto,
@@ -704,10 +872,13 @@ async fn execute(
         mode_label: mode_label.to_string(),
         max_duration: Duration::from_secs(120),
         finalize_timeout: Duration::from_secs(8),
-        device_name: if s.microphone_device_id.trim().is_empty() {
-            None
-        } else {
-            Some(s.microphone_device_id.clone())
+        device_name: {
+            let mic = s.microphone_device_id.trim();
+            if mic.is_empty() || mic.eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                Some(mic.to_string())
+            }
         },
         pcm_file: None,
     };

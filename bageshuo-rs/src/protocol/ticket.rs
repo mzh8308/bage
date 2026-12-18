@@ -241,6 +241,16 @@ pub struct TicketRequest {
 impl TicketRequest {
     /// 用 `mystic_time_ms` 组装并签名。空值参数会被签名逻辑剔除。
     pub fn build(ctx: &SignContext, meta: &RequestMeta, mystic_time_ms: i64) -> Result<Self> {
+        Self::build_with_extra(ctx, meta, mystic_time_ms, &[])
+    }
+
+    /// 组装并签名，同时把额外的业务 query 参数（如 `from`/`to`、`page`/`limit`）一并纳入签名。
+    pub fn build_with_extra(
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        mystic_time_ms: i64,
+        extra: &[(&str, &str)],
+    ) -> Result<Self> {
         if mystic_time_ms <= 0 {
             return Err(BsError::Protocol(format!(
                 "{} 必须为正毫秒时间戳",
@@ -262,6 +272,11 @@ impl TicketRequest {
         params.insert("abtest".into(), meta.abtest.clone());
         params.insert(FIELD_KEY_ID.into(), ctx.key_id().to_string());
         params.insert(FIELD_MYSTIC_TIME.into(), mystic_time_ms.to_string());
+        for &(k, v) in extra {
+            if !k.trim().is_empty() && !v.trim().is_empty() {
+                params.insert(k.to_string(), v.to_string());
+            }
+        }
 
         let signed = ctx.sign_params(&params)?;
         Ok(Self { params: signed })

@@ -1,8 +1,23 @@
 //! 内嵌资源：图标 SVG 与品牌图，编译期打进二进制（Windows 上无需附带资源目录）。
 
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
-use gpui::{AssetSource, Result, SharedString};
+use gpui::{AssetSource, Image, ImageFormat, Result, SharedString};
+
+static LOGO_IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+
+/// 返回内嵌的官方小鸟 PNG 图像（`Arc<Image>`，GPUI 可直接同步渲染，不依赖外部路径）。
+pub fn logo_image() -> Arc<Image> {
+    LOGO_IMAGE
+        .get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../assets/logo.png").to_vec(),
+            ))
+        })
+        .clone()
+}
 
 /// 应用资源集合。
 pub struct Assets;

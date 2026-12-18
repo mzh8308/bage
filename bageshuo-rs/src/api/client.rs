@@ -170,7 +170,20 @@ impl ApiClient {
         meta: &RequestMeta,
         now_ms: i64,
     ) -> Result<T> {
-        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        self.signed_get_with_query(path, ctx, meta, now_ms, &[])
+            .await
+    }
+
+    /// 带签名与额外业务 query 参数的 GET 请求，所有参数均纳入 MD5 签名。
+    pub async fn signed_get_with_query<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+        extra: &[(&str, &str)],
+    ) -> Result<T> {
+        let request = TicketRequest::build_with_extra(ctx, meta, now_ms, extra)?;
         let url = format!("{}{}", self.base_url, path);
         let builder = self
             .http
@@ -212,15 +225,23 @@ impl ApiClient {
         self.signed_get(USAGE_WEEKLY_PATH, ctx, meta, now_ms).await
     }
 
-    /// 拉取使用情况总览。
+    /// 拉取使用情况总览（包含本周字数、累计字数、平均速度、打卡天数与每日热力图）。
     pub async fn fetch_usage_overview(
         &self,
         ctx: &SignContext,
         meta: &RequestMeta,
         now_ms: i64,
+        from_date: &str,
+        to_date: &str,
     ) -> Result<serde_json::Value> {
-        self.signed_get(USAGE_OVERVIEW_PATH, ctx, meta, now_ms)
-            .await
+        self.signed_get_with_query(
+            USAGE_OVERVIEW_PATH,
+            ctx,
+            meta,
+            now_ms,
+            &[("from", from_date), ("to", to_date)],
+        )
+        .await
     }
 
     /// 拉取云端热词列表（手动添加 + 自动识别）。
@@ -230,16 +251,14 @@ impl ApiClient {
         meta: &RequestMeta,
         now_ms: i64,
     ) -> Result<serde_json::Value> {
-        let request = TicketRequest::build(ctx, meta, now_ms)?;
-        let url = format!("{}{}", self.base_url, HOT_WORDS_PATH);
-        let builder = self
-            .http
-            .get(&url)
-            .query(&request.params)
-            .query(&[("page", "0"), ("limit", "200")])
-            .header(reqwest::header::ACCEPT, "application/json");
-        let body = self.send(self.apply_auth(builder), "热词接口").await?;
-        parse_envelope(&body)
+        self.signed_get_with_query(
+            HOT_WORDS_PATH,
+            ctx,
+            meta,
+            now_ms,
+            &[("page", "0"), ("limit", "200")],
+        )
+        .await
     }
 
     async fn send(&self, builder: reqwest::RequestBuilder, what: &str) -> Result<String> {

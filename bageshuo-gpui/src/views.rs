@@ -6,7 +6,7 @@ use bageshuo_rs::hotkey::HotkeyAction;
 use bageshuo_rs::usage::format_duration;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgba, svg, ClickEvent, ClipboardItem, Context, Div, ElementId, FontWeight,
+    div, px, rgb, rgba, svg, ClickEvent, ClipboardItem, Context, Div, ElementId, FontWeight,
     IntoElement, Rgba, SharedString,
 };
 
@@ -33,11 +33,12 @@ fn keycap(label: impl Into<SharedString>) -> Div {
         .flex_none()
         .items_center()
         .justify_center()
-        .h(px(24.))
-        .px(px(8.))
+        .h(px(26.))
+        .px(px(9.))
         .rounded(px(6.))
         .border_1()
-        .border_color(t::hairline())
+        .border_b_2()
+        .border_color(rgba(0xd9dce2ff))
         .bg(t::surface())
         .child(t::label(label, 11.5, FontWeight::MEDIUM, t::ink2()))
 }
@@ -87,13 +88,13 @@ fn time_label(ms: i64) -> String {
 fn pretty_key(raw: &str) -> String {
     match raw.trim().to_lowercase().as_str() {
         "fn" => "Fn".into(),
-        "rightalt" | "right_alt" => "Right Alt".into(),
-        "leftalt" | "left_alt" | "alt" => "Left Alt".into(),
-        "rightshift" | "right_shift" => "Right Shift".into(),
-        "leftshift" | "left_shift" | "shift" => "Left Shift".into(),
-        "rightctrl" | "right_ctrl" => "Right Ctrl".into(),
-        "leftctrl" | "left_ctrl" | "ctrl" => "Left Ctrl".into(),
-        "space" => "Space".into(),
+        "rightalt" | "right_alt" => "右 Alt".into(),
+        "leftalt" | "left_alt" | "alt" => "左 Alt".into(),
+        "rightshift" | "right_shift" => "右 Shift".into(),
+        "leftshift" | "left_shift" | "shift" => "左 Shift".into(),
+        "rightctrl" | "right_ctrl" => "右 Ctrl".into(),
+        "leftctrl" | "left_ctrl" | "ctrl" => "左 Ctrl".into(),
+        "space" => "空格".into(),
         _ => raw.trim().to_string(),
     }
 }
@@ -138,8 +139,12 @@ pub fn sidebar(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             .items_center()
             .gap(px(8.))
             .h(px(32.))
-            .child(gpui::img("logo.png").size(px(24.)).rounded(px(6.)))
-            .child(t::label("网易叭哥说", 13.0, FontWeight::BOLD, t::ink())),
+            .child(
+                gpui::img(crate::assets::logo_image())
+                    .size(px(24.))
+                    .rounded(px(6.)),
+            )
+            .child(t::label("网易叭哥说", 13.5, FontWeight::BOLD, t::ink())),
     );
     col = col.child(div().h(px(14.)).w_full());
 
@@ -193,123 +198,127 @@ pub fn sidebar(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
 
     col = col.child(div().flex_1());
 
-    // 下载手机版
+    // 下载手机版（对齐原版白色圆角卡）
     col = col.child(
         div()
             .id(ElementId::Name("nav-download".into()))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.))
-            .h(px(36.))
-            .px(px(9.))
-            .rounded(px(8.))
+            .gap(px(8.))
+            .h(px(40.))
+            .w_full()
+            .px(px(14.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(t::hairline())
+            .bg(t::panel())
             .cursor_pointer()
-            .hover(|s| s.bg(t::nav_active()))
+            .hover(|s| s.bg(t::chip()))
             .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
                 this.model.toast("手机版请在手机应用商店搜索「网易叭哥说」");
                 cx.notify();
             }))
-            .child(icon("icons/download.svg", 16., t::ink2()))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.))
+                    .rounded_full()
+                    .bg(t::solid_dark())
+                    .child(icon("icons/download.svg", 11., rgb(0xffffff))),
+            )
             .child(t::label(
                 "下载手机版",
                 13.0,
-                FontWeight::NORMAL,
-                t::body_text(),
+                FontWeight::MEDIUM,
+                t::ink(),
             )),
     );
-    col = col.child(div().h(px(8.)).w_full());
+    col = col.child(div().h(px(10.)).w_full());
 
-    // 本周已输入
+    // 底部一体化白卡：本周已输入 + 分隔线 + 用户行 & 独立设置窗入口（对齐原版）
     col = col.child(
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .p(px(12.))
             .w_full()
-            .rounded(px(10.))
+            .p(px(12.))
+            .gap(px(10.))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(t::hairline())
             .bg(t::panel())
-            .child(t::label("本周已输入", 11.0, FontWeight::NORMAL, t::muted()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(t::label("本周已输入", 11.0, FontWeight::NORMAL, t::muted()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(3.))
+                            .child(t::label(
+                                format_number(model.week_characters),
+                                18.0,
+                                FontWeight::BOLD,
+                                t::ink(),
+                            ))
+                            .child(t::label("字", 11.5, FontWeight::NORMAL, t::muted())),
+                    ),
+            )
+            .child(t::rule())
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(2.))
-                    .child(t::label(
-                        format_number(model.week_characters),
-                        17.0,
-                        FontWeight::BOLD,
-                        t::ink(),
-                    ))
-                    .child(t::label("字", 11.0, FontWeight::NORMAL, t::muted())),
-            ),
-    );
-    col = col.child(div().h(px(12.)).w_full());
-
-    // 用户行 + 设置入口
-    col = col.child(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .px(px(4.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .w(px(24.))
-                    .h(px(24.))
-                    .rounded(px(12.))
-                    .bg(t::amber())
-                    .child(t::label(
-                        model.avatar_initial.clone(),
-                        11.0,
-                        FontWeight::BOLD,
-                        t::surface(),
-                    )),
-            )
-            .child(
-                t::label(
-                    model.account_name.clone(),
-                    13.0,
-                    FontWeight::NORMAL,
-                    t::ink2(),
-                )
-                .flex_1()
-                .min_w(px(0.))
-                .truncate(),
-            )
-            .child(
-                div()
-                    .id(ElementId::Name("open-settings".into()))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t::nav_active()))
-                    .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
-                        this.model.page = Page::Settings;
-                        this.model.close_search();
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        "icons/gear.svg",
-                        16.,
-                        if model.page == Page::Settings {
-                            t::ink()
-                        } else {
-                            t::muted()
-                        },
-                    )),
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .rounded_full()
+                            .bg(rgba(0xe8eaedff))
+                            .child(icon("icons/user.svg", 13., t::muted())),
+                    )
+                    .child(
+                        t::label(
+                            model.account_name.clone(),
+                            12.5,
+                            FontWeight::MEDIUM,
+                            t::ink2(),
+                        )
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate(),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name("open-settings".into()))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t::nav_active()))
+                            .on_click(cx.listener(|this: &mut Root, _: &ClickEvent, _, cx| {
+                                this.open_settings_window(cx);
+                            }))
+                            .child(icon("icons/gear.svg", 16., t::ink2())),
+                    ),
             ),
     );
     col
@@ -323,21 +332,32 @@ fn history_entry_row(
     deletable: bool,
     cx: &mut Context<Root>,
 ) -> Div {
-    let primary_color = if entry.failed { t::muted() } else { t::ink2() };
+    let is_empty = entry.primary.trim().is_empty();
+    let muted_row = entry.failed || is_empty;
+    let primary_color = if muted_row { t::muted() } else { t::ink2() };
+    let display_text = if is_empty {
+        "没有识别到有效语音，请重新录音。".to_string()
+    } else {
+        entry.primary.clone()
+    };
     let mut title_row = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(5.))
         .min_w(px(0.));
-    if entry.failed {
+    if muted_row {
         title_row = title_row.child(icon("icons/info.svg", 13., t::muted()));
     }
     title_row = title_row.child(
         t::label(
-            entry.primary.clone(),
+            display_text,
             13.0,
-            FontWeight::SEMIBOLD,
+            if muted_row {
+                FontWeight::NORMAL
+            } else {
+                FontWeight::SEMIBOLD
+            },
             primary_color,
         )
         .min_w(px(0.))
@@ -986,14 +1006,84 @@ fn stat_item(icon_path: &'static str, value: String, label: &'static str) -> Div
 }
 
 pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
-    let summary = model.summary();
-    let heat = model.heatmap();
-    let streak = model.streak();
+    let local_summary = model.summary();
+    let local_heat = model.heatmap();
+    let local_streak = model.streak();
+
+    // 优先使用已同步的云端总览数据（对齐官方版「本周录入字数 / 速度提升 / 累计字数 / 打卡天数」）。
+    let (
+        weekly_chars,
+        total_chars,
+        total_duration_ms,
+        completed_count,
+        avg_speed,
+        speed_boost_pct,
+        dictate_pct,
+        active_days,
+        streak,
+    ) = if let Some(ov) = &model.cloud_overview {
+        let week_total = (ov.weekly_dictate_chars + ov.weekly_translate_chars).max(1);
+        let dp = ((ov.weekly_dictate_chars as f64 / week_total as f64) * 100.0).round() as i64;
+        (
+            ov.weekly_chars.max(model.week_characters),
+            ov.total_chars.max(local_summary.total_characters),
+            ov.total_duration_ms.max(local_summary.total_duration_ms),
+            ov.completed_count.max(local_summary.count),
+            if ov.avg_speed > 0 {
+                ov.avg_speed
+            } else {
+                local_summary.speed_or_estimate()
+            },
+            ov.speed_improvement_pct,
+            dp,
+            ov.active_days,
+            ov.longest_streak.max(local_streak),
+        )
+    } else {
+        (
+            model.week_characters.max(local_summary.total_characters),
+            local_summary.total_characters,
+            local_summary.total_duration_ms,
+            local_summary.count,
+            local_summary.speed_or_estimate(),
+            0,
+            local_summary.dictate_percent(),
+            local_heat.iter().filter(|d| d.count > 0).count() as i64,
+            local_streak,
+        )
+    };
+
+    // 将云端每日打卡数合并到本地 86 天热力图桶中。
+    let mut heat = local_heat;
+    if let Some(ov) = &model.cloud_overview {
+        use chrono::TimeZone;
+        for (date_str, chars) in &ov.daily {
+            if *chars <= 0 {
+                continue;
+            }
+            if let Ok(naive) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
+                if let Some(dt) = naive
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|n| chrono::Local.from_local_datetime(&n).single())
+                {
+                    let ms = dt.timestamp_millis();
+                    if let Some(slot) = heat
+                        .iter_mut()
+                        .find(|b| (b.day_start_ms - ms).abs() < 43_200_000)
+                    {
+                        slot.characters = slot.characters.max(*chars);
+                        slot.count = slot.count.max(1);
+                    }
+                }
+            }
+        }
+    }
 
     let share_text = format!(
-        "我在网易叭哥说累计输入 {} 字，平均速度 {} 字/分钟，一起来试试吧！",
-        format_number(summary.total_characters),
-        summary.speed_or_estimate()
+        "我在网易叭哥说本周输入 {} 字、累计输入 {} 字，平均速度 {} 字/分钟，一起来试试吧！",
+        format_number(weekly_chars),
+        format_number(total_chars),
+        avg_speed
     );
 
     // 顶部：标题 + 操作
@@ -1051,18 +1141,28 @@ pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                 .rounded(px(40.))
                 .bg(t::cream())
                 .child(t::label(
-                    format_number(summary.total_characters),
+                    format_number(weekly_chars),
                     15.0,
                     FontWeight::BOLD,
                     t::ink(),
                 ))
                 .child(t::label(
-                    "累计输入字数",
+                    "本周录入字数",
                     9.0,
                     FontWeight::NORMAL,
                     t::muted(),
                 )),
         );
+
+    let middle_metric = if speed_boost_pct > 0 {
+        stat_item(
+            "icons/bolt.svg",
+            format!("{speed_boost_pct}%"),
+            "速度提升",
+        )
+    } else {
+        stat_item("icons/gauge.svg", format!("{dictate_pct}%"), "口述占比")
+    };
 
     let big_card = div()
         .flex()
@@ -1086,18 +1186,14 @@ pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                 .min_w(px(0.))
                 .child(stat_item(
                     "icons/clock.svg",
-                    format_duration(summary.total_duration_ms),
-                    "预计时长",
+                    format_duration(total_duration_ms),
+                    "使用时长",
                 ))
-                .child(stat_item(
-                    "icons/gauge.svg",
-                    format!("{}%", summary.dictate_percent()),
-                    "口述占比",
-                ))
+                .child(middle_metric)
                 .child(stat_item(
                     "icons/mic.svg",
-                    format_number(summary.count),
-                    "对话次数",
+                    format_number(completed_count),
+                    "使用次数",
                 )),
         );
 
@@ -1117,7 +1213,7 @@ pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                 .items_center()
                 .gap(px(3.))
                 .child(t::label(
-                    format_number(summary.speed_or_estimate()),
+                    format_number(avg_speed),
                     16.0,
                     FontWeight::BOLD,
                     t::ink(),
@@ -1136,13 +1232,13 @@ pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
         .border_color(t::hairline())
         .bg(t::surface())
         .child(t::label(
-            format_number(summary.total_characters),
+            format_number(total_chars),
             16.0,
             FontWeight::BOLD,
             t::ink(),
         ))
         .child(t::label(
-            "累计输入字数",
+            "累计录入字数",
             11.0,
             FontWeight::NORMAL,
             t::muted(),
@@ -1165,7 +1261,12 @@ pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                 .child(small_total),
         );
 
-    // 打卡热力图（最近 86 天，7 行 × 13 列）
+    // 头部：显示实际打卡天数与最长连续天数
+    let heat_title = if active_days > 0 {
+        format!("{active_days} 天打卡")
+    } else {
+        "86 天打卡".to_string()
+    };
     let max_chars = heat.iter().map(|d| d.characters).max().unwrap_or(0).max(1);
     let mut grid = div().flex().flex_row().gap(px(5.));
     let cols = heat.len().div_ceil(7);
@@ -1223,7 +1324,7 @@ pub fn usage(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .w_full()
-                .child(t::label("86 天打卡", 13.5, FontWeight::SEMIBOLD, t::ink()))
+                .child(t::label(heat_title, 13.5, FontWeight::SEMIBOLD, t::ink()))
                 .child(div().flex_1())
                 .child(t::label(
                     format!("最长连续 {streak} 天"),

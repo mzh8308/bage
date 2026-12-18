@@ -5,8 +5,9 @@
 
 > 安全声明：仓库**不含任何真实密钥、Token、账号凭据**。凭据字段（`accountSessionToken`、
 > `login.pci/pc` 等）在调研资料中已脱敏；运行时从本机用户配置读取，不入仓库、不落日志。
-> 实时语音签名所需的 secret 由运行时环境变量 `BAGESHUO_SECRET` 注入
-> （`BAGESHUO_KEY_ID` 可选，默认 `typeless_pc_main`）。
+> 实时语音签名凭据与官方客户端一致内置于程序（开箱即用），可在运行时用环境变量
+> `BAGESHUO_SECRET` / `BAGESHUO_KEY_ID` 覆盖以切换测试环境。
+> 登录态来自用户本机配置的 `login` 段（`login.cookies` 会话 Cookie），不入仓库、不落日志。
 
 ## 目录结构
 
@@ -49,11 +50,12 @@ cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 ```
 
-实时转写端到端联调（默认忽略，需自有凭据）：
+实时转写端到端联调（默认忽略，需本机真实登录 Cookie）：
 
 ```bash
-BAGESHUO_SECRET=<签名 secret> BAGESHUO_TOKEN=<账号 token> \
-  cargo test --test e2e_realtime -- --ignored --nocapture
+BAGESHUO_COOKIE='DICT_UT=...; DICT_SESS=...; DICT_LOGIN=...' \
+BAGESHUO_TEST_PCM=/path/to/speech.pcm \
+  cargo test --test e2e_realtime -- --ignored --nocapture --test-threads=1
 ```
 
 运行配置（Windows）：

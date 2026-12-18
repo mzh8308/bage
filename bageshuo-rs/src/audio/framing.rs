@@ -1,6 +1,6 @@
 //! 音频分帧与重采样（纯逻辑，不依赖设备，可单测）。
 //!
-//! 协议要求：PCM16LE、单声道、16000Hz、每帧 160ms（5120 字节），
+//! 协议要求：PCM16LE、单声道、16000Hz、每帧 40ms（1280 字节），
 //! 见 [`crate::protocol::ws`]。
 
 use crate::error::{BsError, Result};
@@ -12,7 +12,7 @@ pub const FRAME_SAMPLES: usize = (SAMPLE_RATE_HZ as usize * FRAME_DURATION_MS as
 /// 待发送缓冲上限（1 秒），防止消费端阻塞时无限增长。
 const MAX_PENDING_SAMPLES: usize = SAMPLE_RATE_HZ as usize;
 
-/// 把任意长度的单声道 16kHz PCM 累积成 5120 字节的整帧。
+/// 把任意长度的单声道 16kHz PCM 累积成 1280 字节的整帧。
 #[derive(Debug, Default)]
 pub struct AudioFramer {
     pending: Vec<i16>,

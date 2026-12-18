@@ -289,10 +289,13 @@ impl AppModel {
             toast: None,
             recorder: Recorder::default(),
             recording_hotkey: None,
-            credentials_ready: std::env::var("BAGESHUO_SECRET")
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false),
+            // 签名凭据已内置于程序（与官方一致），默认开箱即用；环境变量仅用于覆盖。
+            credentials_ready: true,
         };
+        if !model.settings_store.settings_path().exists() {
+            // 首次运行时把随机生成的 deviceId 立即落盘，保证 imei/abtest 跨启动稳定。
+            let _ = model.settings_store.save(&model.settings);
+        }
         model.refresh_account();
         model.open_store();
         model
@@ -320,11 +323,40 @@ impl AppModel {
         }
     }
 
-    /// 打开系统浏览器登录页。
+    /// 打开登录窗口（Windows 为按需 WebView2 登录窗，其它平台回退系统浏览器）。
     pub fn open_login(&mut self) {
-        match open_login_page() {
-            Ok(()) => self.toast("已在浏览器打开登录页，登录后点击「刷新」同步状态"),
-            Err(err) => self.toast(format!("无法打开浏览器：{err}")),
+        #[cfg(windows)]
+        {
+            match crate::login_window::start_login(
+                self.settings_store.clone(),
+                self.settings.device_id.clone(),
+            ) {
+                Ok(()) => self.toast("请在登录窗口完成登录"),
+                Err(err) => self.toast(format!("无法打开登录窗口：{err}")),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            match open_login_page() {
+                Ok(()) => self.toast("已在浏览器打开登录页，登录后点击「刷新」同步状态"),
+                Err(err) => self.toast(format!("无法打开浏览器：{err}")),
+            }
+        }
+    }
+
+    /// 处理登录窗口的最终结果。
+    pub fn on_login_result(&mut self, result: crate::login_window::LoginResult) {
+        match result {
+            crate::login_window::LoginResult::Success { message, .. } => {
+                self.refresh_account();
+                self.toast(message);
+            }
+            crate::login_window::LoginResult::Failed(err) => {
+                self.toast(format!("登录失败：{err}"));
+            }
+            crate::login_window::LoginResult::Cancelled => {
+                self.toast("已取消登录");
+            }
         }
     }
 
@@ -342,6 +374,7 @@ impl AppModel {
     pub fn logout_account(&mut self) {
         match bageshuo_rs::auth::LoginState::clear(&self.settings_store) {
             Ok(()) => {
+                crate::login_window::clear_login_data(&self.settings_store);
                 let extra = &mut self.settings.extra.0;
                 extra.remove("login");
                 extra.remove("accountSessionToken");
@@ -712,6 +745,7 @@ fn fallback_dir() -> PathBuf {
 }
 
 /// 打开系统默认浏览器访问登录页。
+#[cfg_attr(windows, allow(dead_code))]
 pub fn open_login_page() -> std::io::Result<()> {
     let url = bageshuo_rs::auth::LOGIN_PAGE_URL;
     #[cfg(windows)]

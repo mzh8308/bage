@@ -213,14 +213,33 @@ where
 
     let mut outcome = DictationOutcome::default();
     let mut audio_ended = false;
+    // 服务端 ASR 建连完成前不能发音频（Observed：否则返回 AUDIO_BEFORE_READY）。
+    let mut ready = false;
+    let mut end_requested = false;
+    let mut end_sent = false;
+    let mut pending_audio: Vec<Vec<u8>> = Vec::new();
     let mut finalize_deadline: Option<tokio::time::Instant> = None;
+    let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(12);
     let max_deadline = tokio::time::Instant::now() + config.max_duration;
+    let heartbeat_period = session.heartbeat_interval();
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + heartbeat_period,
+        heartbeat_period,
+    );
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         if cancelled.load(Ordering::SeqCst) {
             let _ = session.cancel_utterance().await;
             let _ = session.close().await;
             return Err(BsError::Protocol("听写已取消".into()));
+        }
+        if !ready && tokio::time::Instant::now() >= ready_deadline {
+            let _ = session.cancel_utterance().await;
+            let _ = session.close().await;
+            return Err(BsError::Protocol(
+                "语音服务连接超时，请检查网络后重试".into(),
+            ));
         }
         if !audio_ended
             && (stop.load(Ordering::SeqCst) || tokio::time::Instant::now() >= max_deadline)
@@ -229,16 +248,28 @@ where
             controller.stop();
             while let Ok(message) = rx.try_recv() {
                 match message {
-                    CaptureMessage::Frame(frame) => session.send_audio(&frame).await?,
+                    CaptureMessage::Frame(frame) => {
+                        if ready {
+                            session.send_audio(&frame).await?;
+                        } else {
+                            pending_audio.push(frame);
+                        }
+                    }
                     CaptureMessage::Error(err) => return Err(BsError::Audio(err)),
                     _ => {}
                 }
             }
             audio_ended = true;
+            end_requested = true;
             finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
             on_update(PipelineUpdate::Finalizing);
+        }
+        if end_requested && !end_sent && ready {
+            for frame in pending_audio.drain(..) {
+                session.send_audio(&frame).await?;
+            }
             session.end_utterance().await?;
-            continue;
+            end_sent = true;
         }
 
         tokio::select! {
@@ -249,7 +280,12 @@ where
                         on_update(PipelineUpdate::Capturing { device, sample_rate, channels });
                     }
                     Some(CaptureMessage::Frame(frame)) => {
-                        session.send_audio(&frame).await?;
+                        if ready {
+                            session.send_audio(&frame).await?;
+                        } else {
+                            // 等服务端 utterance.ready 期间先缓存，避免 AUDIO_BEFORE_READY。
+                            pending_audio.push(frame);
+                        }
                     }
                     Some(CaptureMessage::Error(err)) => {
                         return Err(BsError::Audio(err));
@@ -258,15 +294,21 @@ where
                         // 采集线程结束：主动收尾
                         if !audio_ended {
                             audio_ended = true;
+                            end_requested = true;
                             finalize_deadline = Some(tokio::time::Instant::now() + config.finalize_timeout);
                             on_update(PipelineUpdate::Finalizing);
-                            session.end_utterance().await?;
                         }
                     }
                 }
             }
             event = session.next_event() => {
                 match event? {
+                    Some(ServerEvent::Utterance { kind, .. }) if kind == "utterance.ready" => {
+                        ready = true;
+                        for frame in pending_audio.drain(..) {
+                            session.send_audio(&frame).await?;
+                        }
+                    }
                     Some(ServerEvent::TranscriptPartial { full_text, .. }) => {
                         on_update(PipelineUpdate::Partial { text: full_text });
                     }
@@ -284,8 +326,23 @@ where
                         on_update(PipelineUpdate::Generated { text: result_text });
                         break;
                     }
-                    Some(ServerEvent::GenerationFailed { code, .. }) => {
-                        return Err(BsError::Protocol(format!("润色/翻译失败: {}", code)));
+                    Some(ServerEvent::GenerationFailed {
+                        code, message, ..
+                    }) => {
+                        if code == "ASR_EMPTY_RESULT" {
+                            let detail = if message.trim().is_empty() {
+                                "这次没有得到可用的文字，请确认录音内容后再试。".to_string()
+                            } else {
+                                message
+                            };
+                            return Err(BsError::Protocol(detail));
+                        }
+                        let detail = if message.trim().is_empty() {
+                            code
+                        } else {
+                            format!("{message} ({code})")
+                        };
+                        return Err(BsError::Protocol(format!("润色/翻译失败: {}", detail)));
                     }
                     Some(ServerEvent::Error { code, message, .. }) => {
                         return Err(BsError::Protocol(format!("服务端错误 {}: {}", code, message)));
@@ -296,6 +353,10 @@ where
                         break;
                     }
                 }
+            }
+            _ = heartbeat.tick() => {
+                // 应用层心跳（Observed：票据 connectionPolicy.heartbeatIntervalMs）
+                let _ = session.ping().await;
             }
             _ = async {
                 match finalize_deadline {

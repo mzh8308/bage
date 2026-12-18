@@ -148,12 +148,17 @@ impl SignContext {
     }
 }
 
-/// 参与签名的固定参数（Observed：`wx(...)` 的默认字段）。
+/// 参与签名的固定参数（**Observed**：官方 1.3.2 二进制 `src\\realtime.rs` 的
+/// `RealtimeTicketSignedParameters` 字段序：product / appVersion / client / mid /
+/// vendor / screen / model / imei / network / keyfrom / yduuid / abtest）。
 ///
-/// 官方前端 `wx` 的默认值为 `client="web"` / `vendor="web"` / `screen=1` /
-/// `model=1` / `imei=1` / `network="wifi"` / `yduuid="abcdefg"`；但 PC 端实际
-/// 由 Rust 侧 `get_realtime_ticket_signing_context` 覆盖为 Windows 取值
-/// （Observed：二进制字符串表含 `windows`）。
+/// PC 端实际由 Rust 侧 `get_realtime_ticket_signing_context` 生成：
+/// - `product = "typeless"`、`client = "windows"`、`model = "x86_64"`、
+///   `network = "wifi"`、`vendor = "windows"`（二进制内嵌常量）；
+/// - `keyfrom = "{product}.{appVersion}.{client}"`（服务端校验必须自洽）；
+/// - `abtest` = 对设备标识做 Java 风格字符串哈希后 `% 10` 得到的一位十进制数字
+///   （必须为数字，否则 `COMMON_PARAMETER_INVALID`；空/缺失为 `COMMON_PARAMETER_REQUIRED`）；
+/// - `imei` / `yduuid` 取应用持久化的设备标识，`mid` 取系统版本，`screen` 取 `宽x高`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestMeta {
     pub product: String,
@@ -167,37 +172,67 @@ pub struct RequestMeta {
     pub network: String,
     pub keyfrom: String,
     pub yduuid: String,
-    /// AB 实验分组（Observed：官方 `vr()` 以 `{...r, abtest: o.abtest}` 传入）。
-    /// 通常为空字符串，空值会在签名时被剔除。
+    /// AB 实验分组：0-9 的十进制数字。
     pub abtest: String,
 }
 
+/// 官方 PC 端固定取值（Observed）。
+pub const PRODUCT: &str = "typeless";
+pub const CLIENT: &str = "windows";
+pub const MODEL: &str = "x86_64";
+pub const NETWORK: &str = "wifi";
+pub const VENDOR: &str = "windows";
+pub const APP_VERSION: &str = "1.3.2";
+
+/// 票据接口要求的请求体（Observed：缺少 `protocolVersion` 时返回 400 `INVALID_REQUEST`）。
+pub const TICKET_REQUEST_BODY: &str = r#"{"protocolVersion":1}"#;
+
+/// 对设备标识做 Java 风格哈希（`h = h * 31 + b`，32 位溢出）后取 `% 10`。
+///
+/// 与官方 1.3.2 二进制中 `abtest` 计算逻辑一致（无符号 32 位除法）。
+pub fn abtest_for(device_id: &str) -> String {
+    let mut h: i32 = 0;
+    for b in device_id.as_bytes() {
+        h = h.wrapping_mul(31).wrapping_add(*b as i32);
+    }
+    ((h as u32) % 10).to_string()
+}
+
 impl RequestMeta {
-    /// 官方 1.3.2 的 PC 端取值（Observed）。
+    /// 官方 1.3.2 Windows 端取值（Observed）。
     ///
-    /// `app_version` 对齐官方 1.3.2；`mid` 由调用方覆盖（官方传系统版本标识）。
-    pub fn pc_default() -> Self {
+    /// `device_id` 为应用持久化的设备标识（同时用作 `imei` 与 `yduuid`）；
+    /// `os_version` 形如 `10.0.19045`（用作 `mid`）；`screen` 形如 `1920x1080`。
+    pub fn windows(device_id: &str, os_version: &str, screen: &str) -> Self {
+        let device_id = device_id.trim();
+        let app_version = APP_VERSION.to_string();
         Self {
-            product: "bageshuo".into(),
-            app_version: "1.3.2".into(),
-            client: "pc".into(),
-            mid: String::new(),
-            vendor: "windows".into(),
-            screen: "1".into(),
-            model: "1".into(),
-            imei: "1".into(),
-            network: "wifi".into(),
-            keyfrom: "bageshuo".into(),
-            yduuid: "abcdefg".into(),
-            abtest: String::new(),
+            product: PRODUCT.into(),
+            keyfrom: format!("{}.{}.{}", PRODUCT, app_version, CLIENT),
+            app_version,
+            client: CLIENT.into(),
+            mid: os_version.trim().to_string(),
+            vendor: VENDOR.into(),
+            screen: screen.trim().to_string(),
+            model: MODEL.into(),
+            imei: device_id.to_string(),
+            network: NETWORK.into(),
+            yduuid: device_id.to_string(),
+            abtest: abtest_for(device_id),
         }
+    }
+
+    /// 默认 Windows 取值（缺省设备信息；用于测试与兜底）。
+    pub fn windows_default() -> Self {
+        Self::windows("abcdefg", "10.0.19045", "1920x1080")
     }
 }
 
-/// 票据请求：键值表 + sign + pointParam。
+/// 票据请求：query 参数表（键值 + sign + pointParam）与固定 JSON 请求体。
 ///
-/// 请求体的最终形状未在 bundle 中确认（前端通过 IPC `get_realtime_ticket` 触发，
-/// 由 Rust 侧组包），此处以参数表序列化为 JSON 提交，待端到端联调校验。
+/// **Observed**：签名参数必须以 query string 提交；请求体必须是
+/// `{"protocolVersion":1}`（`Content-Type: application/json`），否则返回
+/// 400 `INVALID_REQUEST`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketRequest {
     pub params: BTreeMap<String, String>,
@@ -231,6 +266,62 @@ impl TicketRequest {
         let signed = ctx.sign_params(&params)?;
         Ok(Self { params: signed })
     }
+
+    /// 请求体（固定 `{"protocolVersion":1}`）。
+    pub fn body() -> &'static str {
+        TICKET_REQUEST_BODY
+    }
+}
+
+/// 网关错误详情（Observed）。
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiErrorData {
+    #[serde(default, alias = "error_code")]
+    pub error_code: String,
+    #[serde(default)]
+    pub retryable: bool,
+    #[serde(default)]
+    pub trace_id: String,
+}
+
+impl ApiErrorData {
+    /// 从原始响应 JSON 的 `data` 字段解析。
+    pub fn from_value(value: &serde_json::Value) -> Self {
+        serde_json::from_value(value.clone()).unwrap_or_default()
+    }
+}
+
+/// 解析 `{code,msg,data}` 外壳；失败时返回带 errorCode 的错误消息。
+pub fn parse_envelope<T: serde::de::DeserializeOwned>(body: &str) -> Result<T> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| BsError::Protocol(format!("接口响应解析失败: {e}")))?;
+    let code = value.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let msg = value
+        .get("msg")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if code != 0 {
+        let err = value
+            .get("data")
+            .map(ApiErrorData::from_value)
+            .unwrap_or_default();
+        let detail = if !err.error_code.is_empty() {
+            format!("{} ({})", msg, err.error_code)
+        } else {
+            msg.clone()
+        };
+        if err.error_code == "AUTH_REQUIRED" || code == 401 {
+            return Err(BsError::Auth(detail));
+        }
+        return Err(BsError::Protocol(format!("接口返回 {}: {}", code, detail)));
+    }
+    let data = value
+        .get("data")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    serde_json::from_value(data).map_err(|e| BsError::Protocol(format!("接口 data 解析失败: {e}")))
 }
 
 /// 票据响应（Observed 字段集；未知字段忽略、缺失字段取默认值）。
@@ -450,7 +541,10 @@ mod tests {
             if !secret.trim().is_empty() {
                 let ctx = SignContext::from_env().expect("env override");
                 let p = params(&[("a", "1")]);
-                let builtin = SignContext::builtin().expect("builtin").sign(&p).expect("s");
+                let builtin = SignContext::builtin()
+                    .expect("builtin")
+                    .sign(&p)
+                    .expect("s");
                 if secret.trim() != DEFAULT_SECRET {
                     assert_ne!(ctx.sign(&p).expect("s").sign, builtin.sign);
                 }
@@ -459,23 +553,49 @@ mod tests {
     }
 
     #[test]
-    fn pc_default_matches_official_values() {
-        let meta = RequestMeta::pc_default();
-        assert_eq!(meta.product, "bageshuo");
+    fn windows_meta_matches_official_values() {
+        let meta = RequestMeta::windows("device-123", "10.0.19045", "1920x1080");
+        assert_eq!(meta.product, "typeless");
         assert_eq!(meta.app_version, "1.3.2");
-        assert_eq!(meta.client, "pc");
+        assert_eq!(meta.client, "windows");
         assert_eq!(meta.vendor, "windows");
-        assert_eq!(meta.keyfrom, "bageshuo");
-        assert_eq!(meta.yduuid, "abcdefg");
+        assert_eq!(meta.model, "x86_64");
         assert_eq!(meta.network, "wifi");
-        // abtest 默认为空，签名时会被剔除。
-        assert!(meta.abtest.is_empty());
+        assert_eq!(meta.keyfrom, "typeless.1.3.2.windows");
+        assert_eq!(meta.imei, "device-123");
+        assert_eq!(meta.yduuid, "device-123");
+        assert!(meta.abtest.len() == 1 && meta.abtest.chars().all(|c| c.is_ascii_digit()));
+        assert_eq!(abtest_for("5d41d9c2ca51d193"), "1");
+    }
+
+    #[test]
+    fn ticket_request_body_is_protocol_v1() {
+        let v: serde_json::Value = serde_json::from_str(TicketRequest::body()).expect("json");
+        assert_eq!(v, serde_json::json!({"protocolVersion": 1}));
+    }
+
+    #[test]
+    fn parse_envelope_ok_and_error() {
+        let body =
+            r#"{"code":0,"msg":"OK","data":{"ticket":"t","websocketUrl":"wss://x/ws?ticket=t"}}"#;
+        let r: TicketResponse = parse_envelope(body).expect("ok");
+        assert_eq!(r.ticket, "t");
+        let err = parse_envelope::<TicketResponse>(
+            r#"{"code":401,"msg":"请先登录有道账号。","data":{"errorCode":"AUTH_REQUIRED","retryable":false,"traceId":"x"}}"#,
+        )
+        .expect_err("auth");
+        assert!(matches!(err, BsError::Auth(_)));
+        let err = parse_envelope::<TicketResponse>(
+            r#"{"code":400,"msg":"无法完成这次操作，请检查后再试。","data":{"errorCode":"INVALID_REQUEST"}}"#,
+        )
+        .expect_err("invalid");
+        assert!(err.to_string().contains("INVALID_REQUEST"));
     }
 
     #[test]
     fn ticket_request_contains_sign_fields() {
         let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
-        let meta = RequestMeta::pc_default();
+        let meta = RequestMeta::windows_default();
         let req = TicketRequest::build(&ctx, &meta, 1_700_000_000_000).expect("build");
         assert_eq!(
             req.params.get(FIELD_KEY_ID).map(String::as_str),
@@ -493,7 +613,7 @@ mod tests {
     #[test]
     fn ticket_request_requests_sign_not_signed_twice() {
         let ctx = SignContext::new(KEY_ID, SECRET).expect("ctx");
-        let meta = RequestMeta::pc_default();
+        let meta = RequestMeta::windows_default();
         let req = TicketRequest::build(&ctx, &meta, 1_700_000_000_000).expect("build");
         // sign 不应进入 pointParam（自己签自己会导致校验失败）
         let point = req.params.get(FIELD_POINT_PARAM).expect("point");

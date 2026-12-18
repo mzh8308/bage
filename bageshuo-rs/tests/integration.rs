@@ -29,8 +29,8 @@ fn end_to_end_skeleton_flow() {
 
     // 3) 协议：签名 + 事件解析
     let ctx = SignContext::new("typeless_pc_main", "self-owned-test-key").expect("signing");
-    let request =
-        TicketRequest::build(&ctx, &RequestMeta::pc_default(), 1_700_000_000_000).expect("ticket");
+    let request = TicketRequest::build(&ctx, &RequestMeta::windows_default(), 1_700_000_000_000)
+        .expect("ticket");
     assert_eq!(
         request.params.get("sign").map(|s| s.len()),
         Some(32),

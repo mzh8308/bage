@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use bageshuo_rs::api::client::{ApiClient, DEFAULT_BASE_URL, ENV_BASE_URL, ENV_TOKEN};
+use bageshuo_rs::account::AccountSession;
+use bageshuo_rs::api::client::{ApiClient, DEFAULT_BASE_URL, ENV_BASE_URL, ENV_COOKIE, ENV_TOKEN};
 use bageshuo_rs::config::{SettingsStore, SettingsV2};
 use bageshuo_rs::hotkey::{HotkeyAction, HotkeyBindings, HotkeyEvent, HotkeyListener};
 use bageshuo_rs::pipeline::{run_dictation, PipelineConfig, PipelineUpdate};
@@ -83,8 +84,9 @@ fn bindings_from_settings(settings: &SettingsV2) -> bageshuo_rs::Result<HotkeyBi
     )
 }
 
-/// 解析 API 根地址与登录 Token：
-/// 环境变量优先；其次配置里的 `realtimeServerBaseUrl` 与 `accountSessionToken`；最后默认地址。
+/// 解析 API 根地址与登录 Token / Cookie：
+/// 环境变量优先；其次配置里的 `realtimeServerBaseUrl` 与 `accountSessionToken`；
+/// Cookie 来自 `BAGESHUO_COOKIE` 或配置的 `login.cookies`（真实网关按 Cookie 鉴权）。
 fn resolve_api_config(
     settings: &SettingsV2,
     env_base: Option<String>,
@@ -321,6 +323,7 @@ struct WorkerState {
 struct CachedClient {
     base_url: String,
     token: Option<String>,
+    cookie: Option<String>,
     client: ApiClient,
 }
 
@@ -329,20 +332,71 @@ impl WorkerState {
         &mut self,
         base_url: String,
         token: Option<String>,
+        cookie: Option<String>,
     ) -> bageshuo_rs::Result<ApiClient> {
         if let Some(cached) = &self.client {
-            if cached.base_url == base_url && cached.token == token {
+            if cached.base_url == base_url && cached.token == token && cached.cookie == cookie {
                 return Ok(cached.client.clone());
             }
         }
-        let client = ApiClient::new(base_url.clone(), token.clone())?;
+        let client = ApiClient::with_auth(base_url.clone(), token.clone(), cookie.clone())?;
         self.client = Some(CachedClient {
             base_url,
             token,
+            cookie,
             client: client.clone(),
         });
         Ok(client)
     }
+}
+
+/// 由持久化设备 ID 派生 16 位十六进制设备标识（官方 `imei` 形如 `5d41d9c2ca51d193`）。
+pub fn device_imei(device_id: &str) -> String {
+    let mut out = String::with_capacity(16);
+    let clean: Vec<char> = device_id
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if clean.len() >= 16 {
+        out.extend(clean.iter().take(16));
+    } else {
+        // 非十六进制或过短时用稳定哈希补齐，保证每次启动一致。
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in device_id.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        out = format!("{:016x}", h);
+    }
+    out
+}
+
+/// 检测系统版本号（`mid`）与屏幕尺寸（`screen`: `宽x高`）。
+fn detect_platform() -> (String, String) {
+    let os_version = std::env::var("BAGESHUO_OS_VERSION")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "10.0.19045".to_string());
+    let screen = detect_screen();
+    (os_version, screen)
+}
+
+#[cfg(windows)]
+fn detect_screen() -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    if w > 0 && h > 0 {
+        format!("{w}x{h}")
+    } else {
+        "1920x1080".to_string()
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_screen() -> String {
+    "1920x1080".to_string()
 }
 
 /// 执行一次完整听写，返回给 UI 的结束事件。
@@ -365,7 +419,12 @@ async fn execute(
         std::env::var(ENV_BASE_URL).ok(),
         std::env::var(ENV_TOKEN).ok(),
     );
-    let client = match state.client_for(base_url, token) {
+    let cookie = std::env::var(ENV_COOKIE)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| AccountSession::load_cookies(settings_store));
+    let client = match state.client_for(base_url, token, cookie) {
         Ok(client) => client,
         Err(err) => {
             return UiEvent::Finished {
@@ -383,8 +442,9 @@ async fn execute(
             };
         }
     };
-    let mut meta = RequestMeta::pc_default();
-    meta.mid = settings_v2.device_id.clone();
+    let (os_version, screen) = detect_platform();
+    let imei = device_imei(&settings_v2.device_id);
+    let meta = RequestMeta::windows(&imei, &os_version, &screen);
 
     if s.keep_history && state.history.is_none() {
         let path = settings_store.history_path();

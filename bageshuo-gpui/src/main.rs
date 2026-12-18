@@ -4,6 +4,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod assets;
+mod login_window;
 mod overlay;
 mod runtime;
 mod state;
@@ -64,7 +65,11 @@ impl Root {
                 }
                 out
             };
-            let mut tray_events = tray.poll();
+            let tray_events = tray.poll();
+            let mut login_results = Vec::new();
+            while let Some(result) = login_window::poll_result() {
+                login_results.push(result);
+            }
             if tray_events.contains(&TrayEvent::Quit) {
                 // 先卸载托盘图标，再退出事件循环，避免系统托盘残留。
                 tray.shutdown();
@@ -77,7 +82,12 @@ impl Root {
             let toast_pending = this
                 .read_with(cx, |root, _| root.model.toast.is_some())
                 .unwrap_or(false);
-            if batch.is_empty() && tray_events.is_empty() && !overlay_tick && !toast_pending {
+            if batch.is_empty()
+                && tray_events.is_empty()
+                && login_results.is_empty()
+                && !overlay_tick
+                && !toast_pending
+            {
                 continue;
             }
             let updated = this.update(cx, |root, cx| {
@@ -89,6 +99,9 @@ impl Root {
                 }
                 for event in batch {
                     root.on_runtime_event(event, cx);
+                }
+                for result in login_results {
+                    root.model.on_login_result(result);
                 }
                 if overlay_tick {
                     root.refresh_overlay(cx);

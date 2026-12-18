@@ -1,34 +1,53 @@
-//! API 客户端：实时票据接口（P0 签名 + P1 调用）。
+//! API 客户端：实时票据与常用只读接口（**Observed**，1.3.2 实测）。
 //!
-//! - 端点：`{base}/api/v1/realtime/tickets`（Observed）
-//! - 请求携带签名参数（`keyid` / `mysticTime` / `sign` / `pointParam`，见 [`SignContext`]）
-//! - 若提供登录 token，则附带 `X-Typeless-User` 头（Observed）
-//!
-//! 待联调确认：票据请求体是否为参数 JSON（原版由 Rust 侧组包，前端不可见）。
+//! - 端点根：`https://dict-typeless.youdao.com`
+//! - 签名参数以 **query string** 提交：`product=typeless` / `client=windows` /
+//!   `keyfrom=typeless.1.3.2.windows` / `keyid=typeless_pc_main` / `mysticTime` /
+//!   `sign` / `pointParam` 等（见 [`crate::protocol::ticket`]）
+//! - 登录态通过 **Cookie** 鉴权（`DICT_SESS` / `DICT_UT` / `DICT_LOGIN` 等，
+//!   由登录页或账号会话提供）；未登录调票据接口返回 `401 AUTH_REQUIRED`
+//! - 票据接口：`POST /api/v1/realtime/tickets?{signed}`，
+//!   请求体固定为 `{"protocolVersion":1}`（`Content-Type: application/json`）
+//! - 其它只读接口：`GET` + 同样的签名 query
 
 use url::Url;
 
 use crate::error::{BsError, Result};
-use crate::protocol::ticket::{RequestMeta, SignContext, TicketRequest, TicketResponse};
+use crate::protocol::ticket::{
+    parse_envelope, ApiErrorData, RequestMeta, SignContext, TicketRequest, TicketResponse,
+};
 
 /// 生产环境 API 根地址（Observed）。
 pub const DEFAULT_BASE_URL: &str = "https://dict-typeless.youdao.com";
 /// 票据接口路径（Observed）。
 pub const TICKET_PATH: &str = "/api/v1/realtime/tickets";
-/// 登录用户标识头（Observed）。
+/// 服务端配置接口（Observed）。
+pub const CONFIG_PATH: &str = "/api/v1/config";
+/// 翻译目标语言列表（Observed）。
+pub const TARGET_LANGUAGES_PATH: &str = "/api/v1/translation/target-languages";
+/// 周额度使用情况（Observed）。
+pub const USAGE_WEEKLY_PATH: &str = "/api/v1/usage/weekly";
+/// 账户服务范围 / 云端历史开关等配置（Observed）。
+pub const PERSONALIZATION_PATH: &str = "/api/v1/personalization";
+/// 热词列表（Observed）。
+pub const HOT_WORDS_PATH: &str = "/api/v1/hot-words";
+/// 登录用户标识头（Observed；部分模块会附带，网关主要按 Cookie 鉴权）。
 pub const HEADER_USER: &str = "X-Typeless-User";
 
 /// 环境变量：API 根地址。
 pub const ENV_BASE_URL: &str = "BAGESHUO_BASE_URL";
 /// 环境变量：登录 token。
 pub const ENV_TOKEN: &str = "BAGESHUO_TOKEN";
+/// 环境变量：Cookie 头覆盖（调试/自动化测试用）。
+pub const ENV_COOKIE: &str = "BAGESHUO_COOKIE";
 
-/// 票据接口客户端。
+/// 票据 / 业务接口客户端。
 #[derive(Clone)]
 pub struct ApiClient {
     http: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    cookie_header: Option<String>,
 }
 
 impl std::fmt::Debug for ApiClient {
@@ -36,6 +55,7 @@ impl std::fmt::Debug for ApiClient {
         f.debug_struct("ApiClient")
             .field("base_url", &self.base_url)
             .field("token", &self.token.as_ref().map(|_| "***"))
+            .field("cookie", &self.cookie_header.as_ref().map(|_| "***"))
             .finish()
     }
 }
@@ -43,6 +63,15 @@ impl std::fmt::Debug for ApiClient {
 impl ApiClient {
     /// 校验并规范化根地址（去掉结尾 `/`）。
     pub fn new(base_url: impl Into<String>, token: Option<String>) -> Result<Self> {
+        Self::with_auth(base_url, token, None)
+    }
+
+    /// 带登录 Cookie 头构造客户端。
+    pub fn with_auth(
+        base_url: impl Into<String>,
+        token: Option<String>,
+        cookie_header: Option<String>,
+    ) -> Result<Self> {
         let mut base = base_url.into();
         while base.ends_with('/') {
             base.pop();
@@ -55,6 +84,9 @@ impl ApiClient {
         let token = token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty());
+        let cookie_header = cookie_header
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty());
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
@@ -64,14 +96,24 @@ impl ApiClient {
             http,
             base_url: base,
             token,
+            cookie_header,
         })
     }
 
-    /// 从 `BAGESHUO_BASE_URL` / `BAGESHUO_TOKEN` 构造；地址缺省用生产环境。
+    /// 从 `BAGESHUO_BASE_URL` / `BAGESHUO_TOKEN` / `BAGESHUO_COOKIE` 构造。
     pub fn from_env() -> Result<Self> {
         let base = std::env::var(ENV_BASE_URL).unwrap_or_else(|_| DEFAULT_BASE_URL.to_string());
         let token = std::env::var(ENV_TOKEN).ok();
-        Self::new(base, token)
+        let cookie = std::env::var(ENV_COOKIE).ok();
+        Self::with_auth(base, token, cookie)
+    }
+
+    /// 替换登录 Cookie 头（登录/退出后刷新客户端用）。
+    pub fn with_cookie_header(mut self, cookie_header: Option<String>) -> Self {
+        self.cookie_header = cookie_header
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty());
+        self
     }
 
     pub fn base_url(&self) -> &str {
@@ -82,10 +124,23 @@ impl ApiClient {
         self.token.is_some()
     }
 
-    /// 申请实时票据。`now_ms` 由调用方提供，便于测试与时间校准。
+    pub fn has_cookie(&self) -> bool {
+        self.cookie_header.is_some()
+    }
+
+    fn apply_auth(&self, mut builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(token) = &self.token {
+            builder = builder.header(HEADER_USER, token);
+        }
+        if let Some(cookie) = &self.cookie_header {
+            builder = builder.header(reqwest::header::COOKIE, cookie);
+        }
+        builder
+    }
+
+    /// 申请实时票据。
     ///
-    /// 签名参数以 **query string** 提交（Observed：服务端按 query 校验签名，
-    /// 提交为 JSON body 会被判 `SIGNATURE_INVALID`）。
+    /// `now_ms` 由调用方提供，便于测试与时间校准。
     pub async fn fetch_ticket(
         &self,
         ctx: &SignContext,
@@ -94,28 +149,108 @@ impl ApiClient {
     ) -> Result<TicketResponse> {
         let request = TicketRequest::build(ctx, meta, now_ms)?;
         let url = format!("{}{}", self.base_url, TICKET_PATH);
-        let mut builder = self.http.post(&url).query(&request.params);
-        if let Some(token) = &self.token {
-            builder = builder.header(HEADER_USER, token);
-        }
+        let builder = self
+            .http
+            .post(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(TicketRequest::body());
+        let body = self.send(self.apply_auth(builder), "票据接口").await?;
+        parse_envelope(&body)
+    }
+
+    /// 带签名 query 的 GET 请求，返回 `data` 字段反序列化结果。
+    pub async fn signed_get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+    ) -> Result<T> {
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!("{}{}", self.base_url, path);
+        let builder = self
+            .http
+            .get(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json");
+        let body = self.send(self.apply_auth(builder), "接口").await?;
+        parse_envelope(&body)
+    }
+
+    /// 拉取服务端润色配置：`{"polish":{"smartPolishEnabled":..,"removeTrailingPeriod":..}}`。
+    pub async fn fetch_config(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+    ) -> Result<serde_json::Value> {
+        self.signed_get(CONFIG_PATH, ctx, meta, now_ms).await
+    }
+
+    /// 拉取翻译目标语言列表。
+    pub async fn fetch_target_languages(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+    ) -> Result<serde_json::Value> {
+        self.signed_get(TARGET_LANGUAGES_PATH, ctx, meta, now_ms)
+            .await
+    }
+
+    /// 拉取本周额度使用情况。
+    pub async fn fetch_weekly_usage(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+    ) -> Result<serde_json::Value> {
+        self.signed_get(USAGE_WEEKLY_PATH, ctx, meta, now_ms).await
+    }
+
+    async fn send(&self, builder: reqwest::RequestBuilder, what: &str) -> Result<String> {
         let response = builder
             .send()
             .await
-            .map_err(|e| BsError::Protocol(format!("票据请求失败: {}", e)))?;
+            .map_err(|e| BsError::Protocol(format!("{}请求失败: {}", what, e)))?;
         let status = response.status();
         let body = response
             .text()
             .await
-            .map_err(|e| BsError::Protocol(format!("票据响应读取失败: {}", e)))?;
+            .map_err(|e| BsError::Protocol(format!("{}响应读取失败: {}", what, e)))?;
         if !status.is_success() {
+            // 优先解析网关错误体，给出 errorCode 与可读提示。
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+                let msg = value
+                    .get("msg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let err = value
+                    .get("data")
+                    .map(ApiErrorData::from_value)
+                    .unwrap_or_default();
+                let detail = if err.error_code.is_empty() {
+                    format!("{} {}", status, msg)
+                } else {
+                    format!("{} {}/{}", msg, err.error_code, status)
+                };
+                if err.error_code == "AUTH_REQUIRED" || status == reqwest::StatusCode::UNAUTHORIZED
+                {
+                    return Err(BsError::Auth(format!("{}（请先登录有道账号）", detail)));
+                }
+                return Err(BsError::Protocol(detail));
+            }
             return Err(BsError::Protocol(format!(
-                "票据接口返回 {}: {}",
+                "{}返回 {}: {}",
+                what,
                 status,
                 truncate(&body, 300)
             )));
         }
-        serde_json::from_str(&body)
-            .map_err(|e| BsError::Protocol(format!("票据响应解析失败: {}", e)))
+        Ok(body)
     }
 }
 
@@ -135,6 +270,7 @@ mod tests {
         let client = ApiClient::new("https://example.com///", None).expect("client");
         assert_eq!(client.base_url(), "https://example.com");
         assert!(!client.has_token());
+        assert!(!client.has_cookie());
     }
 
     #[test]
@@ -144,9 +280,23 @@ mod tests {
     }
 
     #[test]
-    fn blank_token_is_none() {
-        let client = ApiClient::new("https://example.com", Some("   ".into())).expect("client");
+    fn blank_token_and_cookie_are_none() {
+        let client =
+            ApiClient::with_auth("https://example.com", Some("   ".into()), Some("  ".into()))
+                .expect("client");
         assert!(!client.has_token());
+        assert!(!client.has_cookie());
+    }
+
+    #[test]
+    fn cookie_header_is_applied() {
+        let client = ApiClient::with_auth("https://example.com", None, Some("DICT_SESS=x".into()))
+            .expect("client");
+        assert!(client.has_cookie());
+        let replaced = client.with_cookie_header(Some("DICT_SESS=y".into()));
+        assert!(replaced.has_cookie());
+        let cleared = replaced.with_cookie_header(None);
+        assert!(!cleared.has_cookie());
     }
 
     #[test]
@@ -156,11 +306,16 @@ mod tests {
     }
 
     #[test]
-    fn debug_redacts_token() {
-        let client =
-            ApiClient::new("https://example.com", Some("secret-token".into())).expect("client");
+    fn debug_redacts_token_and_cookie() {
+        let client = ApiClient::with_auth(
+            "https://example.com",
+            Some("secret-token".into()),
+            Some("DICT_SESS=secret-cookie".into()),
+        )
+        .expect("client");
         let debug = format!("{:?}", client);
         assert!(!debug.contains("secret-token"));
+        assert!(!debug.contains("secret-cookie"));
         assert!(debug.contains("***"));
     }
 }

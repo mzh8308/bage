@@ -18,6 +18,10 @@ pub enum BsError {
     #[error("协议错误: {0}")]
     Protocol(String),
 
+    /// 登录态缺失或已失效（服务端返回 401 / `AUTH_REQUIRED`）。
+    #[error("需要登录: {0}")]
+    Auth(String),
+
     /// 文件系统 IO 错误。
     #[error("IO 错误: {0}")]
     Io(#[from] std::io::Error),

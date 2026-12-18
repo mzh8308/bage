@@ -58,6 +58,20 @@ pub const CODE_NO_LOGIN: i64 = 2035;
 /// 官方重点关注的会话 cookie 名（Observed）。
 pub const SESSION_COOKIE: &str = "urs-phone-web";
 
+/// 会话准备接口：返回 `{pci, pc}`（Observed，登录页 `/rp`）。
+pub const RP_PATH: &str = "/login/acc/rp";
+/// 会话建立接口：带 `cf=7&pci=...` 返回 `DICT-PC` token 并 `Set-Cookie`
+/// `DICT_SESS` / `DICT_LOGIN` / `DICT_UT`（Observed，登录页 `/login`）。
+pub const LOGIN_PATH: &str = "/login/acc/login";
+/// 登录页使用的客户端类型（Observed：`client=windows`）。
+pub const LOGIN_CLIENT: &str = "windows";
+/// 登录页使用的应用版本（Observed：`appVer=1.3.2`）。
+pub const LOGIN_APP_VERSION: &str = "1.3.2";
+/// 手机号登录的 `tp`（Observed：邮箱登录用 `urscookie`，手机号用 `urs-phone-web`）。
+pub const TP_PHONE: &str = "urs-phone-web";
+/// 邮箱登录的 `tp`（Observed）。
+pub const TP_EMAIL: &str = "urscookie";
+
 /// 账号资料（**非凭据**字段）。
 ///
 /// 凭据（`pci` / `pc` / `tp` / `accountSessionToken`）由 [`AccountSession`]
@@ -93,10 +107,38 @@ impl AccountProfile {
         {
             let obj = container.as_object();
             let Some(obj) = obj else { continue };
-            take_str(obj, &mut profile.account, &["account", "userName", "username", "email"]);
-            take_str(obj, &mut profile.user_id, &["userId", "userid", "uid", "id"]);
-            take_str(obj, &mut profile.nickname, &["nickname", "nickName", "name"]);
-            take_str(obj, &mut profile.avatar, &["avatar", "avatarUrl", "photo", "image"]);
+            // 账号接口把手机号放在 `data.third_part_info[].username`（Observed）。
+            if let Some(Value::Array(items)) = obj.get("third_part_info") {
+                if let Some(Value::String(name)) = items
+                    .iter()
+                    .filter_map(|item| item.get("username"))
+                    .find(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                {
+                    if profile.account.trim().is_empty() {
+                        profile.account = name.clone();
+                    }
+                }
+            }
+            take_str(
+                obj,
+                &mut profile.account,
+                &["account", "userName", "username", "email"],
+            );
+            take_str(
+                obj,
+                &mut profile.user_id,
+                &["userId", "userid", "uid", "id"],
+            );
+            take_str(
+                obj,
+                &mut profile.nickname,
+                &["nickname", "nickName", "name"],
+            );
+            take_str(
+                obj,
+                &mut profile.avatar,
+                &["avatar", "avatarUrl", "photo", "image"],
+            );
         }
         profile
     }
@@ -157,6 +199,121 @@ pub struct PollResponse {
     /// 是否已完成登录。
     #[serde(default)]
     pub login: bool,
+}
+
+/// 登录页 `/login/acc/rp` 与 `/login/acc/login` 需要的设备信息（Observed）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoginDevice {
+    pub mid: String,
+    pub model: String,
+    pub screen: String,
+    pub vendor: String,
+    pub network: String,
+    pub device_name: String,
+    pub hostname: String,
+    pub imei: String,
+    pub os_version: String,
+    pub abtest: String,
+    pub version: String,
+    pub in_id: String,
+}
+
+impl LoginDevice {
+    /// 官方 Windows 登录页取值（Observed）。
+    pub fn windows(device_id: &str, os_version: &str, screen: &str) -> Self {
+        let device_id = device_id.trim().to_string();
+        Self {
+            mid: os_version.trim().to_string(),
+            model: "Win32".into(),
+            screen: screen.trim().to_string(),
+            vendor: "website".into(),
+            network: "wifi".into(),
+            device_name: "网易叭哥说".into(),
+            hostname: "网易叭哥说".into(),
+            imei: device_id.clone(),
+            os_version: os_version.trim().to_string(),
+            abtest: String::new(),
+            version: LOGIN_APP_VERSION.into(),
+            in_id: device_id,
+        }
+    }
+
+    /// 组装 `/rp` 与 `/login` 的查询参数（Observed：顺序无关，服务端按 query 取）。
+    pub fn query_pairs(&self, tp: &str, client: &str, app_ver: &str) -> Vec<(String, String)> {
+        let keyfrom = format!("bageshuo.{}.{}", app_ver, client);
+        vec![
+            ("app".into(), PARAM_APP.into()),
+            ("product".into(), PARAM_PRODUCT.into()),
+            ("tp".into(), tp.into()),
+            ("client".into(), client.into()),
+            ("appVer".into(), app_ver.into()),
+            ("keyfrom".into(), keyfrom),
+            ("mid".into(), self.mid.clone()),
+            ("model".into(), self.model.clone()),
+            ("screen".into(), self.screen.clone()),
+            ("vendor".into(), self.vendor.clone()),
+            ("network".into(), self.network.clone()),
+            ("deviceName".into(), self.device_name.clone()),
+            ("hostname".into(), self.hostname.clone()),
+            ("imei".into(), self.imei.clone()),
+            ("osVersion".into(), self.os_version.clone()),
+            ("abtest".into(), self.abtest.clone()),
+            ("version".into(), self.version.clone()),
+            ("in".into(), self.in_id.clone()),
+        ]
+    }
+}
+
+/// `/rp` 的结果（Observed）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct SessionPrep {
+    #[serde(default)]
+    pub pci: String,
+    #[serde(default)]
+    pub pc: String,
+}
+
+/// `/login` 的结果（Observed：`DICT-PC` 为访问令牌，同时 `Set-Cookie` 写入会话）。
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct EstablishedLogin {
+    #[serde(rename = "DICT-PC", default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub userid: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default, rename = "needBind")]
+    pub need_bind: String,
+    #[serde(default)]
+    pub from: String,
+    /// 合并后的会话 Cookie 头（`k=v; k=v`）。
+    #[serde(skip)]
+    pub cookies: String,
+}
+
+impl std::fmt::Debug for EstablishedLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EstablishedLogin")
+            .field(
+                "access_token",
+                &(!self.access_token.is_empty()).then_some("<redacted>"),
+            )
+            .field("userid", &self.userid)
+            .field("username", &self.username)
+            .field(
+                "cookies",
+                &(!self.cookies.is_empty()).then_some("<redacted>"),
+            )
+            .finish()
+    }
+}
+
+/// 一次完整登录（`/rp` → `/login` → `/query/accountinfo`）的结果。
+#[derive(Debug, Clone)]
+pub struct LoginOutcome {
+    pub login: EstablishedLogin,
+    pub session: AccountSession,
+    pub account_info: Option<AccountInfoResponse>,
 }
 
 /// 账号接口客户端。
@@ -263,6 +420,149 @@ impl AccountClient {
         Ok(parsed.login)
     }
 
+    /// 会话准备：`GET /login/acc/rp` → `{pci, pc}`（Observed）。
+    ///
+    /// `jar` 用于累积 `Set-Cookie`；首次调用传空切片。
+    pub async fn prepare_session(
+        &self,
+        device: &LoginDevice,
+        tp: &str,
+        jar: &mut Vec<(String, String)>,
+    ) -> Result<SessionPrep> {
+        let url = format!("{}{}", self.base_url, RP_PATH);
+        let params = device.query_pairs(tp, LOGIN_CLIENT, LOGIN_APP_VERSION);
+        let mut req = self
+            .http
+            .get(&url)
+            .query(&params)
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(cookie) = jar_header(jar) {
+            req = req.header(reqwest::header::COOKIE, cookie);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| BsError::Protocol(format!("登录准备请求失败: {e}")))?;
+        let status = resp.status();
+        merge_set_cookies(jar, resp.headers());
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| BsError::Protocol(format!("登录准备响应读取失败: {e}")))?;
+        if !status.is_success() {
+            return Err(BsError::Protocol(format!(
+                "登录准备接口返回 {status}: {}",
+                truncate(&body, 200)
+            )));
+        }
+        let prep: SessionPrep = serde_json::from_str(&body)
+            .map_err(|e| BsError::Protocol(format!("登录准备响应解析失败: {e}")))?;
+        if prep.pci.trim().is_empty() || prep.pc.trim().is_empty() {
+            return Err(BsError::Protocol("登录准备响应缺少 pci/pc".into()));
+        }
+        Ok(prep)
+    }
+
+    /// 会话建立：`GET /login/acc/login?cf=7&pci=...`（Observed）。
+    ///
+    /// 成功时返回 `DICT-PC` token，并把 `DICT_SESS` / `DICT_LOGIN` / `DICT_UT`
+    /// 等 `Set-Cookie` 合并进 `jar`。
+    pub async fn establish_session(
+        &self,
+        device: &LoginDevice,
+        tp: &str,
+        pci: &str,
+        jar: &mut Vec<(String, String)>,
+    ) -> Result<EstablishedLogin> {
+        let url = format!("{}{}", self.base_url, LOGIN_PATH);
+        let mut params = device.query_pairs(tp, LOGIN_CLIENT, LOGIN_APP_VERSION);
+        params.push(("cf".into(), "7".into()));
+        params.push(("pci".into(), pci.to_string()));
+        let mut req = self
+            .http
+            .get(&url)
+            .query(&params)
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(cookie) = jar_header(jar) {
+            req = req.header(reqwest::header::COOKIE, cookie);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| BsError::Protocol(format!("登录会话请求失败: {e}")))?;
+        let status = resp.status();
+        merge_set_cookies(jar, resp.headers());
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| BsError::Protocol(format!("登录会话响应读取失败: {e}")))?;
+        if !status.is_success() {
+            return Err(BsError::Protocol(format!(
+                "登录会话接口返回 {status}: {}",
+                truncate(&body, 200)
+            )));
+        }
+        let mut login: EstablishedLogin = serde_json::from_str(&body)
+            .map_err(|e| BsError::Protocol(format!("登录会话响应解析失败: {e}")))?;
+        if login.access_token.trim().is_empty() {
+            return Err(BsError::Protocol(format!(
+                "登录会话响应缺少 DICT-PC: {}",
+                truncate(&body, 200)
+            )));
+        }
+        login.cookies = jar_header(jar).unwrap_or_default();
+        Ok(login)
+    }
+
+    /// 完整登录链路：`/rp` → `/login` → `/query/accountinfo` → 落盘会话。
+    ///
+    /// 供协议测试、无 WebView 环境或手动换票使用；GPUI 正常登录窗口由页面完成
+    /// 前两步，原生侧拿到 `loginInfo` 后直接用 Cookie 调账号信息接口。
+    pub async fn login_session(&self, device: &LoginDevice, tp: &str) -> Result<LoginOutcome> {
+        let mut jar: Vec<(String, String)> = Vec::new();
+        let prep = self.prepare_session(device, tp, &mut jar).await?;
+        let login = self
+            .establish_session(device, tp, &prep.pci, &mut jar)
+            .await?;
+        let cookie_header = login.cookies.clone();
+        let account_info = self.fetch_account_info(Some(&cookie_header)).await.ok();
+        let session = AccountSession::from_login(&login, account_info.as_ref(), &cookie_header);
+        Ok(LoginOutcome {
+            login,
+            session,
+            account_info,
+        })
+    }
+
+    /// 用 WebView 登录完成后的 Cookie 头直接换取账号资料并构造会话。
+    ///
+    /// 登录页自身已完成 `/login/acc/rp` 与 `/login/acc/login` 并写下
+    /// `DICT_SESS` / `DICT_UT` / `DICT_LOGIN` cookie（Observed），因此这里不再重复
+    /// 走换票步骤，只用 Cookie 调 `query/accountinfo` 验证并取资料。
+    pub async fn session_from_cookies(
+        &self,
+        cookie_header: &str,
+        method: &str,
+    ) -> Result<AccountSession> {
+        let cookie = cookie_header.trim();
+        if cookie.is_empty() {
+            return Err(BsError::Auth("登录 Cookie 为空".into()));
+        }
+        let info = self.fetch_account_info(Some(cookie)).await?;
+        if !info.is_signed_in() {
+            return Err(BsError::Auth(format!(
+                "账号未登录（{} {}）",
+                info.code, info.msg
+            )));
+        }
+        let profile = AccountProfile::from_response(&info.data);
+        if profile.is_empty() && cookie_value(cookie, "DICT_UT").is_none() {
+            return Err(BsError::Auth("账号信息为空且缺少会话 Cookie".into()));
+        }
+        let session = AccountSession::from_response(&info, Some(cookie)).with_method(method);
+        Ok(session)
+    }
+
     /// 登出（Observed：`/login/acc/se/reset`）。失败不算致命错误。
     pub async fn logout(&self, cookie_header: Option<&str>) -> Result<()> {
         let url = format!("{}{}", self.base_url, LOGOUT_PATH);
@@ -294,6 +594,8 @@ pub struct AccountSession {
     credentials: Map<String, Value>,
     /// 顶层 `accountSessionToken`，原样保存。
     session_token: Option<String>,
+    /// 会话 Cookie 头（`DICT_SESS` / `DICT_UT` / `DICT_LOGIN` 等）。
+    cookies: String,
 }
 
 impl std::fmt::Debug for AccountSession {
@@ -301,8 +603,18 @@ impl std::fmt::Debug for AccountSession {
         f.debug_struct("AccountSession")
             .field("profile", &self.profile)
             .field("method", &self.method)
-            .field("credential_keys", &self.credentials.keys().collect::<Vec<_>>())
-            .field("session_token", &self.session_token.as_ref().map(|_| "<redacted>"))
+            .field(
+                "credential_keys",
+                &self.credentials.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "cookies",
+                &(!self.cookies.is_empty()).then_some("<redacted>"),
+            )
             .finish()
     }
 }
@@ -348,7 +660,41 @@ impl AccountSession {
             method: String::new(),
             credentials,
             session_token,
+            cookies: cookie_header
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .unwrap_or_default()
+                .to_string(),
         }
+    }
+
+    /// 由登录结果构造会话（Observed：`DICT-PC` 作为 `accountSessionToken`）。
+    pub fn from_login(
+        login: &EstablishedLogin,
+        info: Option<&AccountInfoResponse>,
+        cookie_header: &str,
+    ) -> Self {
+        let profile = info
+            .map(|r| AccountProfile::from_response(&r.data))
+            .unwrap_or_default();
+        let mut session = Self::from_response(
+            &AccountInfoResponse {
+                code: 0,
+                msg: String::new(),
+                data: info.map(|r| r.data.clone()).unwrap_or(Value::Null),
+            },
+            Some(cookie_header),
+        );
+        let mut profile = profile;
+        if profile.account.trim().is_empty() {
+            profile.account = login.username.clone();
+        }
+        if profile.user_id.trim().is_empty() {
+            profile.user_id = login.userid.clone();
+        }
+        session.profile = profile;
+        session.session_token = Some(login.access_token.clone()).filter(|s| !s.is_empty());
+        session
     }
 
     pub fn profile(&self) -> &AccountProfile {
@@ -366,8 +712,11 @@ impl AccountSession {
         !self.credentials.is_empty() || self.session_token.is_some()
     }
 
-    /// 拼出后续 API 请求要用的 cookie 头。
+    /// 拼出后续 API 请求要用的 cookie 头（优先原始 Cookie 头）。
     pub fn cookie_header(&self) -> Option<String> {
+        if !self.cookies.trim().is_empty() {
+            return Some(self.cookies.clone());
+        }
         let mut parts: Vec<String> = self
             .credentials
             .iter()
@@ -403,19 +752,39 @@ impl AccountSession {
         };
         login_obj.insert("loggedIn".into(), Value::Bool(true));
         login_obj.insert("method".into(), Value::String(self.method.clone()));
-        login_obj.insert("account".into(), Value::String(self.profile.account.clone()));
+        login_obj.insert(
+            "account".into(),
+            Value::String(self.profile.account.clone()),
+        );
         login_obj.insert("userId".into(), Value::String(self.profile.user_id.clone()));
-        login_obj.insert("nickname".into(), Value::String(self.profile.nickname.clone()));
+        login_obj.insert(
+            "nickname".into(),
+            Value::String(self.profile.nickname.clone()),
+        );
         login_obj.insert("avatar".into(), Value::String(self.profile.avatar.clone()));
         login_obj.insert("loggedInAt".into(), Value::from(now_ms));
         // 凭据原样写入（不打印）。
         for (key, value) in &self.credentials {
             login_obj.insert(key.clone(), value.clone());
         }
+        if !self.cookies.trim().is_empty() {
+            login_obj.insert("cookies".into(), Value::String(self.cookies.clone()));
+        }
         if let Some(token) = &self.session_token {
             obj.insert("accountSessionToken".into(), Value::String(token.clone()));
         }
         store.save_raw_json(&root)
+    }
+
+    /// 从配置读取已保存的会话 Cookie 头（`login.cookies`）。
+    pub fn load_cookies(store: &SettingsStore) -> Option<String> {
+        let raw = store.load_raw_json();
+        raw.get("login")
+            .and_then(|login| login.get("cookies"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
     }
 
     /// 转换为 UI 用的登录态视图。
@@ -428,6 +797,42 @@ impl AccountSession {
             nickname: self.profile.nickname.clone(),
             avatar: self.profile.avatar.clone(),
             logged_in_at: now_ms,
+        }
+    }
+}
+
+/// 把 Cookie 罐拼成请求头（`k=v; k=v`）。
+pub fn jar_header(jar: &[(String, String)]) -> Option<String> {
+    if jar.is_empty() {
+        return None;
+    }
+    Some(
+        jar.iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+/// 把响应中的 `Set-Cookie` 合并进 Cookie 罐（同名覆盖，忽略属性）。
+pub fn merge_set_cookies(jar: &mut Vec<(String, String)>, headers: &reqwest::header::HeaderMap) {
+    for raw in headers.get_all(reqwest::header::SET_COOKIE) {
+        let Ok(text) = raw.to_str() else { continue };
+        let Some(first) = text.split(';').next() else {
+            continue;
+        };
+        let Some((name, value)) = first.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let value = value.trim().to_string();
+        if let Some(existing) = jar.iter_mut().find(|(k, _)| k == name) {
+            existing.1 = value;
+        } else {
+            jar.push((name.to_string(), value));
         }
     }
 }
@@ -568,11 +973,12 @@ mod tests {
         )
         .expect("seed");
 
-        let resp: AccountInfoResponse =
-            serde_json::from_str(r#"{"code":0,"data":{"account":"138","userId":"u9","nickname":"小明"}}"#)
-                .expect("parse");
-        let session = AccountSession::from_response(&resp, Some("pci=TOKEN_PCI"))
-            .with_method("phone");
+        let resp: AccountInfoResponse = serde_json::from_str(
+            r#"{"code":0,"data":{"account":"138","userId":"u9","nickname":"小明"}}"#,
+        )
+        .expect("parse");
+        let session =
+            AccountSession::from_response(&resp, Some("pci=TOKEN_PCI")).with_method("phone");
         session.persist(&store, 1_700_000_000_000).expect("persist");
 
         let root = store.load_raw_json();

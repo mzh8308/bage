@@ -1,4 +1,4 @@
-//! 麦克风采集（cpal）：设备 → 交错样本 → 单声道 → 16kHz → 5120 字节帧。
+//! 麦克风采集（cpal）：设备 → 交错样本 → 单声道 → 16kHz → 1280 字节帧。
 //!
 //! 采集线程独占 `cpal::Stream`（该类型在部分平台非 `Send`），
 //! 通过 [`CaptureMessage`] 把整帧或错误交给上层。
@@ -24,7 +24,7 @@ pub enum CaptureMessage {
         sample_rate: u32,
         channels: u16,
     },
-    /// 一帧 PCM16LE 单声道 16kHz（≤ 5120 字节）。
+    /// 一帧 PCM16LE 单声道 16kHz（≤ 1280 字节）。
     Frame(Vec<u8>),
     /// 采集过程中出错（设备拔出、格式不支持等）。
     Error(String),

@@ -6,7 +6,11 @@
 //! - 控制帧形状：`{v, type, requestId, utteranceId, payload}`，
 //!   `type` 取值 `utterance.start` / `utterance.end` / `utterance.cancel`。
 //! - 音频：`socket.binaryType = "arraybuffer"`，PCM 帧以 **二进制** 消息发送；
-//!   采样率 16000、单声道、PCM16、帧长 160ms = 5120 字节。
+//!   采样率 16000、单声道、PCM16；服务端票据 `audioPolicy.recommendedFrameDurationMs = 40`
+//!   （1280 字节/帧），单帧上限 `maxAudioFrameBytes = 65536`。
+//! - 心跳：应用层文本帧 `{v:1, type:"ping", requestId, payload:{}}`，
+//!   间隔取自票据 `connectionPolicy.heartbeatIntervalMs`（默认 20s）。
+//! - `utterance.end` 的 payload 为 `{audioBytesSent, audioDurationMs}`。
 //! - 下行事件形状：`{type, payload, eventId, timestamp}`；
 //!   事件类型见 [`ServerEvent`]，终态为 `transcript.final` / `generation.completed` /
 //!   `audio.stored` / `utterance.completed`。
@@ -25,11 +29,14 @@ pub const SAMPLE_RATE_HZ: u32 = 16_000;
 /// 声道数（Observed）。
 pub const CHANNELS: u8 = 1;
 
-/// 推荐帧时长（Observed：`Lc = 160` 毫秒）。
-pub const FRAME_DURATION_MS: u32 = 160;
+/// 推荐帧时长（Observed：票据 `audioPolicy.recommendedFrameDurationMs = 40` 毫秒）。
+pub const FRAME_DURATION_MS: u32 = 40;
 
-/// 单帧字节数：16000 Hz × 2 字节 × 0.16 s = 5120。
-pub const AUDIO_FRAME_BYTES: usize = 5_120;
+/// 单帧字节数：16000 Hz × 2 字节 × 0.04 s = 1280。
+pub const AUDIO_FRAME_BYTES: usize = 1_280;
+
+/// 服务端允许的单帧最大字节数（Observed：票据 `audioPolicy.maxAudioFrameBytes = 65536`）。
+pub const MAX_AUDIO_FRAME_BYTES: usize = 65_536;
 
 /// 音频编码标识（Observed）。
 pub const AUDIO_ENCODING: &str = "PCM_S16LE";
@@ -130,6 +137,24 @@ impl StartPayload {
     }
 }
 
+/// `utterance.end` 的 payload（Observed：`{audioBytesSent, audioDurationMs}`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndPayload {
+    pub audio_bytes_sent: u64,
+    pub audio_duration_ms: u64,
+}
+
+impl EndPayload {
+    /// 由已发送的 PCM16 单声道 16kHz 字节数推算时长（每毫秒 32 字节）。
+    pub fn from_bytes(audio_bytes_sent: u64) -> Self {
+        Self {
+            audio_bytes_sent,
+            audio_duration_ms: audio_bytes_sent / 32,
+        }
+    }
+}
+
 /// 上行控制帧（Observed 形状）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientControl {
@@ -139,7 +164,7 @@ pub enum ClientControl {
         utterance_id: String,
         payload: StartPayload,
     },
-    /// `type = "utterance.end"`
+    /// `type = "utterance.end"`，payload 为 [`EndPayload`]
     UtteranceEnd {
         request_id: String,
         utterance_id: String,
@@ -206,22 +231,36 @@ pub fn encode_control_frame(control: &ClientControl) -> Result<String> {
     serde_json::to_string(&frame).map_err(|e| BsError::Protocol(format!("控制帧序列化失败: {}", e)))
 }
 
-/// 校验单个音频帧长度：不足一帧允许（尾帧），但不能超过一帧。
+/// 编码应用层心跳帧：`{v:1, type:"ping", requestId, payload:{}}`（无 `utteranceId`）。
+pub fn encode_ping_frame(request_id: &str) -> Result<String> {
+    if request_id.trim().is_empty() {
+        return Err(BsError::Protocol("requestId 不能为空".into()));
+    }
+    let frame = json!({
+        "v": PROTOCOL_VERSION,
+        "type": "ping",
+        "requestId": request_id,
+        "payload": {},
+    });
+    serde_json::to_string(&frame).map_err(|e| BsError::Protocol(format!("心跳帧序列化失败: {}", e)))
+}
+
+/// 校验单个音频帧长度：不为空，且不超过服务端允许的单帧上限。
 pub fn validate_audio_frame(frame: &[u8]) -> Result<()> {
     if frame.is_empty() {
         return Err(BsError::Protocol("音频帧为空".into()));
     }
-    if frame.len() > AUDIO_FRAME_BYTES {
+    if frame.len() > MAX_AUDIO_FRAME_BYTES {
         return Err(BsError::Protocol(format!(
             "音频帧超长：{} > {}",
             frame.len(),
-            AUDIO_FRAME_BYTES
+            MAX_AUDIO_FRAME_BYTES
         )));
     }
     Ok(())
 }
 
-/// 按 5120 字节切分 PCM16 单声道 16kHz 数据；尾帧允许短于整帧。
+/// 按 1280 字节（40ms）切分 PCM16 单声道 16kHz 数据；尾帧允许短于整帧。
 ///
 /// 音频帧直接以二进制消息发送，不做 base64 编码（Observed）。
 pub fn split_audio_frames(pcm: &[u8]) -> Vec<&[u8]> {
@@ -257,8 +296,13 @@ pub enum ServerEvent {
         billed_chars: i64,
         payload: Value,
     },
-    /// `generation.failed`
-    GenerationFailed { code: String, payload: Value },
+    /// `generation.failed`：`payload.code/message/retryable/retryAfterMs`
+    GenerationFailed {
+        code: String,
+        message: String,
+        retryable: bool,
+        payload: Value,
+    },
     /// `audio.stored`
     AudioStored { payload: Value },
     /// `error`
@@ -369,6 +413,11 @@ pub fn decode_server_frame(text: &str) -> Result<ServerEvent> {
         }
         "generation.failed" => Ok(ServerEvent::GenerationFailed {
             code: require_str(&payload, "code").unwrap_or_default(),
+            message: require_str(&payload, "message").unwrap_or_default(),
+            retryable: payload
+                .get("retryable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             payload,
         }),
         "audio.stored" => Ok(ServerEvent::AudioStored { payload }),
@@ -460,7 +509,7 @@ mod tests {
 
     #[test]
     fn split_audio_frames_covers_tail() {
-        assert_eq!(AUDIO_FRAME_BYTES, 5_120);
+        assert_eq!(AUDIO_FRAME_BYTES, 1_280);
         let pcm = vec![0u8; AUDIO_FRAME_BYTES * 2 + 100];
         let frames = split_audio_frames(&pcm);
         assert_eq!(frames.len(), 3);
@@ -474,7 +523,44 @@ mod tests {
         assert!(validate_audio_frame(&vec![0u8; AUDIO_FRAME_BYTES]).is_ok());
         assert!(validate_audio_frame(&[0u8; 100]).is_ok());
         assert!(validate_audio_frame(&[]).is_err());
-        assert!(validate_audio_frame(&vec![0u8; AUDIO_FRAME_BYTES + 1]).is_err());
+        assert!(validate_audio_frame(&vec![0u8; MAX_AUDIO_FRAME_BYTES]).is_ok());
+        assert!(validate_audio_frame(&vec![0u8; MAX_AUDIO_FRAME_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn encode_ping_and_end_payload() {
+        let ping = encode_ping_frame("req-ping").expect("ping");
+        let value: Value = serde_json::from_str(&ping).expect("json");
+        assert_eq!(value["v"], 1);
+        assert_eq!(value["type"], "ping");
+        assert_eq!(value["requestId"], "req-ping");
+        assert_eq!(value["payload"], json!({}));
+        assert!(value.get("utteranceId").is_none());
+
+        let end = EndPayload::from_bytes(123_648);
+        assert_eq!(end.audio_bytes_sent, 123_648);
+        assert_eq!(end.audio_duration_ms, 3_864);
+        let value = serde_json::to_value(end).expect("end");
+        assert_eq!(value["audioBytesSent"], 123_648);
+        assert_eq!(value["audioDurationMs"], 3_864);
+    }
+
+    #[test]
+    fn decode_generation_failed_carries_message() {
+        let raw = r#"{"v":1,"type":"generation.failed","eventId":"e1","timestamp":"2026-12-18T00:00:00Z","payload":{"generationId":"g1","operation":"POLISH","code":"ASR_EMPTY_RESULT","message":"这次没有得到可用的文字，请确认录音内容后再试。","retryable":false,"retryAfterMs":0}}"#;
+        match decode_server_frame(raw).expect("failed") {
+            ServerEvent::GenerationFailed {
+                code,
+                message,
+                retryable,
+                ..
+            } => {
+                assert_eq!(code, "ASR_EMPTY_RESULT");
+                assert!(message.contains("没有得到可用的文字"));
+                assert!(!retryable);
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
     }
 
     #[test]

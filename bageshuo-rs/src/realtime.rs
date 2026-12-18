@@ -11,8 +11,8 @@ use url::Url;
 use crate::error::{BsError, Result};
 use crate::protocol::ticket::TicketResponse;
 use crate::protocol::ws::{
-    decode_server_frame, encode_control_frame, validate_audio_frame, ClientControl, ServerEvent,
-    StartPayload,
+    decode_server_frame, encode_control_frame, encode_ping_frame, validate_audio_frame,
+    ClientControl, EndPayload, ServerEvent, StartPayload,
 };
 
 /// 底层 WS 流类型别名（TLS 或明文）。
@@ -23,6 +23,8 @@ pub struct RealtimeSession {
     socket: WsStream,
     ticket: TicketResponse,
     utterance_id: String,
+    /// 本次会话已上行的 PCM 字节数（用于 `utterance.end.audioBytesSent`）。
+    audio_bytes_sent: u64,
     closed: bool,
 }
 
@@ -37,6 +39,7 @@ impl RealtimeSession {
             socket,
             ticket,
             utterance_id: uuid::Uuid::new_v4().to_string(),
+            audio_bytes_sent: 0,
             closed: false,
         })
     }
@@ -47,6 +50,17 @@ impl RealtimeSession {
 
     pub fn utterance_id(&self) -> &str {
         &self.utterance_id
+    }
+
+    /// 已上行的 PCM16 字节数。
+    pub fn audio_bytes_sent(&self) -> u64 {
+        self.audio_bytes_sent
+    }
+
+    /// 服务端要求的心跳间隔（缺省 20 秒）。
+    pub fn heartbeat_interval(&self) -> std::time::Duration {
+        let ms = self.ticket.connection_policy.heartbeat_interval_ms;
+        std::time::Duration::from_millis(if ms == 0 { 20_000 } else { ms })
     }
 
     /// 发送 `utterance.start`，返回本次请求的 requestId。
@@ -68,16 +82,20 @@ impl RealtimeSession {
         self.socket
             .send(Message::Binary(frame.to_vec()))
             .await
-            .map_err(|e| BsError::Protocol(format!("音频帧发送失败: {}", e)))
+            .map_err(|e| BsError::Protocol(format!("音频帧发送失败: {}", e)))?;
+        self.audio_bytes_sent += frame.len() as u64;
+        Ok(())
     }
 
-    /// 发送 `utterance.end`。
+    /// 发送 `utterance.end`，payload 带本次上行字节数与时长。
     pub async fn end_utterance(&mut self) -> Result<()> {
         let request_id = uuid::Uuid::new_v4().to_string();
+        let payload = serde_json::to_value(EndPayload::from_bytes(self.audio_bytes_sent))
+            .map_err(|e| BsError::Protocol(format!("utterance.end 序列化失败: {}", e)))?;
         let control = ClientControl::UtteranceEnd {
             request_id,
             utterance_id: self.utterance_id.clone(),
-            payload: serde_json::json!({}),
+            payload,
         };
         self.send_text(&control).await
     }
@@ -92,11 +110,12 @@ impl RealtimeSession {
         self.send_text(&control).await
     }
 
-    /// 应用层心跳：发送 WS ping（协议级保活；服务端心跳语义待联调确认）。
+    /// 应用层心跳：文本帧 `{v:1, type:"ping", requestId, payload:{}}`（Observed）。
     pub async fn ping(&mut self) -> Result<()> {
         self.ensure_open()?;
+        let text = encode_ping_frame(&uuid::Uuid::new_v4().to_string())?;
         self.socket
-            .send(Message::Ping(Vec::new()))
+            .send(Message::Text(text))
             .await
             .map_err(|e| BsError::Protocol(format!("ping 发送失败: {}", e)))
     }

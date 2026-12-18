@@ -1,0 +1,247 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 460f212..a84f998 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -15,7 +15,7 @@ repository = "https://github.com/anomalyco/hex"
+ # defeat `exclude`.
+ [workspace]
+ members = ["crates/console", "crates/router"]
+-exclude = ["crates/capture", "crates/capture-core"]
++exclude = ["crates/capture", "crates/capture-core", "bage"]
+ 
+ [[test]]
+ name = "keyboard_layout"
+@@ -192,6 +192,8 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
+ 
+ [target.'cfg(target_os = "windows")'.dependencies]
+ arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
++# 网易实时语音内核（取票签名、WS 协议、会话），源码来自同仓库检出的 bage/。
++bageshuo-rs = { path = "bage/bageshuo-rs" }
+ # The Schannel connector `net::tls12` builds; the same crate and version ureq
+ # already uses for TLS, so nothing new is compiled.
+ native-tls = { version = "0.2.18", default-features = false }
+diff --git a/src/desktop/onboarding.rs b/src/desktop/onboarding.rs
+index f88b65d..f4a9d00 100644
+--- a/src/desktop/onboarding.rs
++++ b/src/desktop/onboarding.rs
+@@ -1185,6 +1185,10 @@ pub fn status(selection: &TranscriptionSelection) -> SetupStatus {
+ /// Enable decide with this one check (`models::is_ready`).
+ pub fn model_ready(selection: &TranscriptionSelection) -> bool {
+     let selection = crate::transcription::custom_models::runnable(selection);
++    // 网易内核不需要本地模型文件：选择合法就算就绪。
++    if crate::transcription::engine::netease::enabled() {
++        return crate::transcription::models::validate(&selection).is_ok();
++    }
+     crate::transcription::models::validate(&selection)
+         .is_ok_and(|model| crate::transcription::models::is_ready(&model, &selection.language))
+ }
+diff --git a/src/transcription/engine.rs b/src/transcription/engine.rs
+index 070d338..f28997e 100644
+--- a/src/transcription/engine.rs
++++ b/src/transcription/engine.rs
+@@ -17,6 +17,7 @@ mod pause_chunks;
+ mod pause_seams;
+ mod slot;
+ mod streaming;
++pub(crate) mod netease;
+ mod yielding;
+ 
+ pub(crate) use held_model::{
+@@ -625,7 +626,8 @@ impl TranscriptionEngine {
+         }
+         let partials = (self.live_text)().then(Partials::default);
+         let held = self.held.lock().unwrap_or_else(|error| error.into_inner());
+-        let skip = held.skips_stream_without_live_text();
++        // 网易内核始终走实时流，不走“整段转写更快”的捷径。
++        let skip = !netease::enabled() && held.skips_stream_without_live_text();
+         let streams_terms = held
+             .selection()
+             .is_some_and(|s| crate::dictation::vocabulary::streams_terms_for(s.model));
+@@ -667,6 +669,9 @@ impl TranscriptionEngine {
+     /// parked). Sends zero commands until a long dictation crosses a natural
+     /// pause, so short dictations take the single-clip path untouched.
+     pub fn begin_pause_chunks(&self) -> Option<PauseChunks> {
++        if netease::enabled() {
++            return None;
++        }
+         let selection = self.held_selection()?;
+         let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
+         Some(PauseChunks::new(
+@@ -705,10 +710,12 @@ impl TranscriptionEngine {
+ 
+     /// Whether the loaded model (or parked model) can stream on its device.
+     pub(crate) fn streams(&self) -> bool {
+-        self.held
+-            .lock()
+-            .unwrap_or_else(|error| error.into_inner())
+-            .streams()
++        netease::enabled()
++            || self
++                .held
++                .lock()
++                .unwrap_or_else(|error| error.into_inner())
++                .streams()
+     }
+ 
+     /// Finishes a capture with its complete 16 kHz clip. Without a stream,
+@@ -989,6 +996,10 @@ fn recording() -> bool {
+ }
+ 
+ fn reload_if_parked<'a>(slot: &'a mut ModelSlot, held: &Held) -> Option<&'a mut Model> {
++    // 网易内核下从不加载本地模型。
++    if netease::enabled() {
++        return slot.model_mut();
++    }
+     if let Some(selection) = slot.reload_target() {
+         let started = Instant::now();
+         match reload(&selection) {
+@@ -1249,6 +1260,11 @@ impl Worker {
+                     }
+                 }
+                 Command::Reload { selection, reply } => {
++                    if netease::enabled() {
++                        // 没有本地模型可换；回成功，免得设置页报错。
++                        let _ = reply.send(Ok(()));
++                        continue;
++                    }
+                     self.chunk_cache = None;
+                     tracing::info!(model = ?selection.model, "replacing the speech model in place");
+                     // Drop the running model first so its GPU memory is free
+@@ -1388,6 +1404,10 @@ impl Worker {
+         commands: &Receiver<Command>,
+         next: &mut VecDeque<Command>,
+     ) {
++        if netease::enabled() {
++            self.netease_stream(id, cancel, partials, commands, next);
++            return;
++        }
+         let options = self
+             .model()
+             .and_then(|model| model.stream_options().cloned());
+@@ -1530,6 +1550,79 @@ impl Worker {
+         }
+     }
+ 
++    /// 网易内核的实时流：音频边录边传，松手后等服务端终态。
++    fn netease_stream(
++        &mut self,
++        id: u64,
++        cancel: &CancelToken,
++        partials: Option<&Partials>,
++        commands: &Receiver<Command>,
++        next: &mut VecDeque<Command>,
++    ) {
++        self.running.enter(cancel);
++        let begun = Instant::now();
++        let mut stats = FeedStats::default();
++        let stalled = &self.stalled;
++        let Ok(mut stream) = netease::NeteaseStream::open() else {
++            tracing::warn!(
++                stream = id,
++                "could not reach the speech service; transcribing the whole clip"
++            );
++            return;
++        };
++        let ended = drive_stream(id, &mut stream, commands, stalled, partials, next, &mut stats);
++        let FeedStats { feeds, partials: changes, .. } = stats;
++        tracing::info!(
++            stream_ms = begun.elapsed().as_millis(),
++            feeds,
++            partials = changes,
++            "finished speech service stream"
++        );
++        match ended {
++            StreamEnd::Finished {
++                result,
++                clip,
++                offline,
++                job,
++                started,
++                punctuates_downstream: _,
++            } => match result {
++                Ok(text) => job.finish(Ok(Transcribed {
++                    model: None,
++                    text,
++                    language: None,
++                    ocr_prompt: None,
++                    source: Source::Stream,
++                    finish_ms: started.elapsed().as_millis() as u64,
++                })),
++                // 没说话不是故障：不再整段补传一次。
++                Err(reason) if reason == "the stream returned no text" => job.finish(Ok(Transcribed {
++                    model: None,
++                    text: String::new(),
++                    language: None,
++                    ocr_prompt: None,
++                    source: Source::Stream,
++                    finish_ms: started.elapsed().as_millis() as u64,
++                })),
++                Err(_) if job.cancel.is_cancelled() => {
++                    job.finish(Err("transcription was abandoned".into()));
++                }
++                Err(reason) => {
++                    tracing::warn!(%reason, "speech service stream unusable; transcribing the full clip");
++                    self.offline(clip, offline, Source::Fallback(reason), started, job);
++                }
++            },
++            StreamEnd::Cancelled | StreamEnd::Disconnected => {}
++            StreamEnd::Interrupted(command) => {
++                // 录音继续但没有实时文字（被别的命令打断）：把实时字幕收起来。
++                if let Some(partials) = partials {
++                    partials.publish(Partial::default());
++                }
++                next.push_back(command);
++            }
++        }
++    }
++
+     fn offline(
+         &mut self,
+         clip: Vec<f32>,
+@@ -1539,6 +1632,19 @@ impl Worker {
+         job: Job,
+     ) {
+         self.running.enter(&job.cancel);
++        if netease::enabled() {
++            // 兜底：实时流没建成或中途断了，把整段录音补传给网易。
++            let result = netease::transcribe_whole(&clip, &job.cancel).map(|heard| Transcribed {
++                model: None,
++                text: heard.text.trim().to_string(),
++                language: heard.language,
++                ocr_prompt: heard.ocr_prompt,
++                source,
++                finish_ms: started.elapsed().as_millis() as u64,
++            });
++            job.finish(result);
++            return;
++        }
+         let Some(model) = self.model() else {
+             let reason = match self.slot.reload_error() {
+                 Some(error) => format!("the speech model could not be reloaded: {error}"),
+diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
+index 159bab6..cb4826f 100644
+--- a/src/windows/dictation.rs
++++ b/src/windows/dictation.rs
+@@ -249,7 +249,10 @@ pub fn run(
+ ) -> Result<()> {
+     // Labs › Free memory when idle: a launch stays parked until the first
+     // dictation, as after an idle unload.
+-    let transcriber = if crate::labs::unload_idle().is_some() {
++    // 网易内核下从不加载本地模型：引擎以“未加载”启动，转写走服务端。
++    let transcriber = if crate::transcription::engine::netease::enabled()
++        || crate::labs::unload_idle().is_some()
++    {
+         None
+     } else {
+         Some(LocalTranscriber::load(selection)?)
+@@ -482,7 +485,9 @@ pub fn run(
+                 };
+                 emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
+             }
+-            model.want(&next.transcription);
++            if !crate::transcription::engine::netease::enabled() {
++                model.want(&next.transcription);
++            }
+         }
+         // A GPU without room for two copies: the engine swaps in place.
+         if phase.is_idle() && !service.is_active() && pending == 0 {

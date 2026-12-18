@@ -1,0 +1,98 @@
+name: Hex shell
+
+# Hex 壳（上游 anomalyco/hex）的 CI。仓库里不保存 Hex 源码：每次按固定 commit 拉上游，
+# 叠加 hex-shell/ 下的覆盖文件与补丁后构建。hex-shell/ 为空时等于上游原样构建（第 0 阶段基线）。
+on:
+  push:
+    branches: [hex-shell]
+  workflow_dispatch:
+    inputs:
+      hex_ref:
+        description: anomalyco/hex 的 commit / tag / 分支
+        type: string
+        required: false
+        default: "54ea4c237667c4515f01d6c988dce465a5eeb13a"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hex-shell-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # 上游 dev 分支 2026-12-18 的 commit，可行性分析基于此版本。
+  HEX_REF_DEFAULT: 54ea4c237667c4515f01d6c988dce465a5eeb13a
+  # 与上游 check-windows.yml 一致：可移植的 CPU 内核，否则 ggml 会按构建机 CPU 调优。
+  TRANSCRIBE_CMAKE_ARGS: -DGGML_NATIVE=OFF
+
+jobs:
+  build-windows-x64:
+    name: hex (windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: anomalyco/hex
+          ref: ${{ inputs.hex_ref || env.HEX_REF_DEFAULT }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: bage
+      - name: Apply hex-shell overlay onto upstream
+        shell: pwsh
+        run: |
+          $overlay = "bage/hex-shell/overlay"
+          if (Test-Path $overlay) {
+            robocopy $overlay . /E /NFL /NDL /NJH /NJS | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "overlay copy failed (robocopy exit $LASTEXITCODE)" }
+          }
+          $patches = "bage/hex-shell/patches"
+          if (Test-Path $patches) {
+            Get-ChildItem $patches -Filter *.patch | Sort-Object Name | ForEach-Object {
+              git apply --whitespace=nowarn $_.FullName
+              if ($LASTEXITCODE -ne 0) { throw "patch failed: $($_.Name)" }
+            }
+          }
+          exit 0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          env-vars: INCLUDE LIB ImageVersion
+      - name: Install the Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - name: Install SPIRV-Headers for the Vulkan backend
+        shell: pwsh
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
+          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
+      - name: Build (release)
+        shell: pwsh
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+          $sw.Stop()
+          $exe = Get-Item target\release\hex.exe
+          @(
+            "## Hex baseline build",
+            "- upstream commit: $(git rev-parse HEAD)",
+            "- build time: $([int]$sw.Elapsed.TotalMinutes) min",
+            "- hex.exe: $([math]::Round($exe.Length / 1MB, 1)) MB"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hex-windows-x86_64
+          path: target/release/hex.exe
+          if-no-files-found: error
+          retention-days: 14

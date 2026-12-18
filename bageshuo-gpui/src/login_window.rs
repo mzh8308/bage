@@ -149,10 +149,10 @@ pub fn build_bridge_script(device_id: &str, screen: &str) -> String {
     function notify(evt) {{
       try {{ if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(evt)); }} catch (e) {{}}
     }}
+    // 不提供 extend/_invoke：登录页检测到它们会改写 getClientInfo 走 _invoke，
+    // 这里直接保留可用的原生实现。
     var ydk = {{
       config: function(){{}},
-      extend: function(fns){{ if (fns) {{ for (var k in fns) {{ if (typeof fns[k] === 'function') ydk[k] = fns[k]; }} }} }},
-      _invoke: function(){{}},
       isMac: function(){{ return false; }},
       rlog: function(){{}},
       toast: function(){{}},

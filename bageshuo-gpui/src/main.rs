@@ -141,11 +141,11 @@ impl Root {
     /// 首页卡片点击：开始听写；再次点击结束当前听写。
     pub(crate) fn toggle_dictation(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
         if self.model.recorder.active {
-            if !self.runtime.stop_action(action) {
-                self.model.toast("当前正在录音，请先结束当前录音");
-            }
-        } else {
-            self.runtime.start_action(action);
+            // 点击任意卡片都结束当前录音（与松开热键等价）。
+            let current = self.model.recorder.action.unwrap_or(action);
+            self.runtime.stop_action(current);
+        } else if !self.runtime.start_action(action) {
+            self.model.toast("当前正在录音，请先结束当前录音");
         }
         cx.notify();
     }
@@ -168,6 +168,7 @@ impl Root {
                 };
                 self.model.recorder = Recorder {
                     active: true,
+                    action: Some(action),
                     started_at: Some(std::time::Instant::now()),
                     phase: "正在连接…".to_string(),
                     ..Default::default()
@@ -217,6 +218,7 @@ impl Root {
             }
             UiEvent::Finished { output, error } => {
                 self.model.recorder.active = false;
+                self.model.recorder.action = None;
                 match (output, error) {
                     (_, Some(err)) => {
                         self.model.recorder.error = Some(err.clone());

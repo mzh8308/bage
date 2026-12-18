@@ -748,7 +748,7 @@ pub fn home(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             "icons/mic.svg",
             polish_keys,
             model.credentials_ready,
-            model.recorder.active,
+            model.recorder.active && model.recorder.action == Some(HotkeyAction::Polish),
             cx,
         ))
         .child(div().h(px(10.)).w_full())
@@ -760,7 +760,7 @@ pub fn home(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             "icons/translate.svg",
             translate_keys,
             model.credentials_ready,
-            false,
+            model.recorder.active && model.recorder.action == Some(HotkeyAction::Translate),
             cx,
         ))
         .child(div().h(px(18.)).w_full())

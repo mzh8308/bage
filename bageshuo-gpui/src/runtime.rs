@@ -294,15 +294,16 @@ impl Runtime {
         err
     }
 
-    /// 以程序方式触发一次听写（点击首页卡片），等同按下全局热键。
-    pub fn start_action(&self, action: HotkeyAction) {
+    /// 以程序方式触发一次听写（点击首页卡片），等同按下全局热键；返回是否成功派发。
+    pub fn start_action(&self, action: HotkeyAction) -> bool {
         if let Ok(guard) = self.active.lock() {
             if guard.is_some() {
-                return;
+                return false;
             }
         }
-        if let Some(tx) = &self.hk_tx {
-            let _ = tx.send(HotkeyEvent::Pressed(action));
+        match &self.hk_tx {
+            Some(tx) => tx.send(HotkeyEvent::Pressed(action)).is_ok(),
+            None => false,
         }
     }
 

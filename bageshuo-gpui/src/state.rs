@@ -153,6 +153,8 @@ impl Toggle {
 #[derive(Debug, Clone, Default)]
 pub struct Recorder {
     pub active: bool,
+    /// 当前录音对应的动作（口述/翻译/问答），用于首页卡片高亮与结束判定。
+    pub action: Option<bageshuo_rs::hotkey::HotkeyAction>,
     pub started_at: Option<Instant>,
     pub phase: String,
     pub partial: String,

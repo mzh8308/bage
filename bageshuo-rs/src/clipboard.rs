@@ -302,7 +302,10 @@ mod tests {
         }
         // GDI / 私有 / 延迟渲染格式必须跳过（防止 GlobalLock 触发 Access Violation）
         for fmt in [2, 3, 9, 14, 0x80, 0x82, 0x300, 0xC001] {
-            assert!(!is_safe_hglobal_format(fmt), "format {fmt} must be rejected");
+            assert!(
+                !is_safe_hglobal_format(fmt),
+                "format {fmt} must be rejected"
+            );
         }
     }
 }

@@ -1,0 +1,138 @@
+name: Hex shell sync
+
+# 手动触发：看看上游 anomalyco/hex 的 dev 有没有新提交、我们的 overlay + 补丁还能不能
+# 干净套上；干净就更新 hex-shell.yml 里的 pin，并立刻触发一次 hex-shell 构建。
+#
+# GitHub 的 schedule 只在默认分支（main）上跑，而这个文件在 hex-shell 分支上，所以这里
+# 只有 workflow_dispatch。要定时巡检，把同一份文件放到 main，或由外部定时器调本 workflow。
+#
+# 顺带核对网易叭哥说官方更新源（latest-windows.json）相对 hex-shell/netease-baseline.json
+# 有没有新版本；结果写进 job summary，不自动改基线。
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "anomalyco/hex 的完整 commit SHA 或 tag；留空取 dev 最新提交"
+        type: string
+        required: false
+        default: ""
+      auto_build:
+        description: "补丁干净套上时，更新 pin 并触发一次 hex-shell 构建"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: hex-shell-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: hex-shell
+          fetch-depth: 0
+
+      - name: Resolve upstream ref
+        id: up
+        shell: bash
+        run: |
+          set -euo pipefail
+          pinned=$(grep -oE 'HEX_REF_DEFAULT: [0-9a-f]{40}' .github/workflows/hex-shell.yml | head -1 | awk '{print $2}')
+          want="${{ inputs.upstream_ref }}"
+          if [ -z "$want" ]; then
+            want=$(git ls-remote https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
+          elif ! [[ "$want" =~ ^[0-9a-f]{40}$ ]]; then
+            sha=$(git ls-remote https://github.com/anomalyco/hex.git "refs/tags/$want^{}" | cut -f1 || true)
+            if [ -z "$sha" ]; then
+              sha=$(git ls-remote https://github.com/anomalyco/hex.git "refs/heads/$want" | cut -f1 || true)
+            fi
+            [ -n "$sha" ] && want="$sha"
+          fi
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "head=$want" >> "$GITHUB_OUTPUT"
+          echo "pinned=$pinned head=$want"
+          if [ "$want" = "$pinned" ]; then
+            echo "上游 Hex 已是最新 pin：$pinned" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check patches against upstream
+        id: check
+        if: steps.up.outputs.head != steps.up.outputs.pinned
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="${{ steps.up.outputs.head }}"
+          mkdir -p "$RUNNER_TEMP/up"
+          curl -sSL --max-time 300 "https://codeload.github.com/anomalyco/hex/tar.gz/$head" -o "$RUNNER_TEMP/up.tar.gz"
+          tar -xzf "$RUNNER_TEMP/up.tar.gz" -C "$RUNNER_TEMP/up" --strip-components=1
+          # overlay 是整文件覆盖，先铺上去再验补丁。
+          cp -r hex-shell/overlay/. "$RUNNER_TEMP/up/"
+          cd "$RUNNER_TEMP/up"
+          git init -q .
+          ok=1
+          for patch in "$GITHUB_WORKSPACE"/hex-shell/patches/*.patch; do
+            if ! git apply --check --ignore-whitespace --whitespace=nowarn "$patch"; then
+              ok=0
+            fi
+          done
+          echo "clean=$ok" >> "$GITHUB_OUTPUT"
+          if [ "$ok" = 1 ]; then
+            for patch in "$GITHUB_WORKSPACE"/hex-shell/patches/*.patch; do
+              git apply --ignore-whitespace --whitespace=nowarn "$patch"
+            done
+            echo "上游 ${head:0:7}：overlay + 补丁全部干净套上。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::上游 ${head:0:7} 与 hex-shell 补丁冲突，需要人工改补丁（见上方 git apply 输出）。"
+            echo "上游 ${head:0:7}：补丁冲突，未更新 pin。" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Bump pinned ref
+        if: steps.check.outputs.clean == '1' && inputs.auto_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="${{ steps.up.outputs.head }}"
+          pinned="${{ steps.up.outputs.pinned }}"
+          sed -i "s/$pinned/$head/g" .github/workflows/hex-shell.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/hex-shell.yml
+          git commit -m "chore(hex-shell): 同步上游 Hex ${head:0:7}"
+          git push origin HEAD:hex-shell
+          echo "已把 pin 从 ${pinned:0:7} 更新到 ${head:0:7}。" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Trigger build
+        if: steps.check.outputs.clean == '1' && inputs.auto_build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run hex-shell.yml --ref hex-shell -f hex_ref="${{ steps.up.outputs.head }}"
+
+      - name: Check NetEase 叭哥说 feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sS --max-time 30 "https://codown.youdao.com/bageshuo/latest-windows.json" -o "$RUNNER_TEMP/netease.json"
+          python3 - <<'PY'
+          import json, os
+          d = json.load(open(os.environ["RUNNER_TEMP"] + "/netease.json", encoding="utf-8"))
+          now = {"version": d.get("version"), "ver": d.get("ver"), "pub_date": d.get("pub_date")}
+          old = json.load(open("hex-shell/netease-baseline.json", encoding="utf-8"))
+          changed = old.get("version") != now["version"] or old.get("ver") != now["ver"]
+          notes = str(d.get("notes") or "").strip().replace("\n", " / ")[:500]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("\n### 网易叭哥说\n")
+              f.write(f"- 官方版: {now['version']} (ver {now['ver']}, {now['pub_date']})\n")
+              f.write(f"- 基线: {old.get('version')} (ver {old.get('ver')}) → {'有新版本' if changed else '无变化'}\n")
+              f.write(f"- 更新说明: {notes}\n")
+          print("netease changed:", changed)
+          PY

@@ -109,8 +109,11 @@ async fn wait_modifiers_released() {
     }
 }
 
-/// 仅允许备份明确以 `HGLOBAL` 存储的标准剪贴板格式，绝不触碰 GDI 句柄
-///（`CF_BITMAP`=2、`CF_METAFILEPICT`=3、`CF_PALETTE`=9、`CF_ENHMETAFILE`=14 等）
+/// 仅允许备份明确以 `HGLOBAL` 存储的标准剪贴板格式：
+/// `CF_TEXT`(1) / `CF_OEMTEXT`(7) / `CF_DIB`(8) / `CF_UNICODETEXT`(13) /
+/// `CF_HDROP`(15) / `CF_LOCALE`(16) / `CF_DIBV5`(17)。
+///
+/// 绝不触碰 GDI 句柄（`CF_BITMAP`=2、`CF_METAFILEPICT`=3、`CF_PALETTE`=9、`CF_ENHMETAFILE`=14 等）
 /// 或延迟渲染的私有格式——对 GDI 句柄调用 `GlobalSize`/`GlobalLock` 会直接触发
 /// `STATUS_ACCESS_VIOLATION` 闪退。
 ///
@@ -118,16 +121,7 @@ async fn wait_modifiers_released() {
 /// 因此截图/图片、纯文本、文件列表都能安全无损恢复。
 #[cfg(any(windows, test))]
 fn is_safe_hglobal_format(format: u32) -> bool {
-    matches!(
-        format,
-        1  // CF_TEXT
-        | 7  // CF_OEMTEXT
-        | 8  // CF_DIB
-        | 13 // CF_UNICODETEXT
-        | 15 // CF_HDROP
-        | 16 // CF_LOCALE
-        | 17 // CF_DIBV5
-    )
+    matches!(format, 1 | 7 | 8 | 13 | 15 | 16 | 17)
 }
 
 /// Windows 剪贴板快照：仅安全复制 `HGLOBAL` 标准格式，恢复时逐格式写回。

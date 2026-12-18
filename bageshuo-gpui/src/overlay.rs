@@ -402,12 +402,8 @@ fn thinking_dots(elapsed_ms: u64, is_translate: bool) -> impl IntoElement {
     let lo = rgba(0xffffff44);
     let mut row = div().flex().flex_row().items_center().gap(px(4.));
     for i in 0..3 {
-        row = row.child(
-            div()
-                .size(px(5.))
-                .rounded_full()
-                .bg(if i == active_idx { hi } else { lo }),
-        );
+        let color = if i == active_idx { hi } else { lo };
+        row = row.child(div().size(px(5.)).rounded_full().bg(color));
     }
     row
 }

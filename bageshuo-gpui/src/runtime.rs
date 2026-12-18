@@ -12,9 +12,10 @@ use bageshuo_rs::account::AccountSession;
 use bageshuo_rs::api::client::{ApiClient, DEFAULT_BASE_URL, ENV_BASE_URL, ENV_COOKIE, ENV_TOKEN};
 use bageshuo_rs::config::{SettingsStore, SettingsV2};
 use bageshuo_rs::hotkey::{HotkeyAction, HotkeyBindings, HotkeyEvent, HotkeyListener};
-use bageshuo_rs::pipeline::{run_dictation, PipelineConfig, PipelineUpdate};
+use bageshuo_rs::pipeline::{run_dictation_with_session, PipelineConfig, PipelineUpdate};
 use bageshuo_rs::protocol::ticket::{RequestMeta, SignContext};
 use bageshuo_rs::protocol::ws::Operation;
+use bageshuo_rs::realtime::RealtimeSession;
 use bageshuo_rs::store::HistoryStore;
 
 /// 后台推送给 UI 的事件。
@@ -168,8 +169,10 @@ impl Runtime {
         };
 
         // 常驻听写工作线程：拥有自己的 current-thread 运行时，串行消费听写任务。
-        // HistoryStore 内部含 `RefCell`（!Sync），放在独立线程里可以跨任务复用连接。
+        // HistoryStore 内部含 `RefCell`（!Sync），放在独立线程里可以跨任务复用连接；
+        // 同时复用并保活 WebSocket 长连接（预热 + 15s 心跳），省去每次按键取票与握手耗时。
         let (job_tx, job_rx) = mpsc::channel::<Job>();
+        let warmup_settings = settings_store.clone();
         let worker = std::thread::Builder::new()
             .name("bageshuo-dictation".into())
             .spawn(move || {
@@ -192,16 +195,32 @@ impl Runtime {
                     }
                 };
                 let mut state = WorkerState::default();
-                while let Ok(job) = job_rx.recv() {
-                    let outcome = rt.block_on(execute(
-                        &job.settings_store,
-                        &mut state,
-                        job.action,
-                        job.stop.clone(),
-                        job.cancel.clone(),
-                        job.ui_update.clone(),
-                    ));
-                    finish_job(&job, outcome);
+                // 启动时静默预热一条 WS 长连接（仅当已登录/有凭据时），加速首次听写。
+                rt.block_on(prewarm_session(&warmup_settings, &mut state));
+                loop {
+                    match job_rx.recv_timeout(Duration::from_secs(15)) {
+                        Ok(job) => {
+                            let outcome = rt.block_on(execute(
+                                &job.settings_store,
+                                &mut state,
+                                job.action,
+                                job.stop.clone(),
+                                job.cancel.clone(),
+                                job.ui_update.clone(),
+                            ));
+                            finish_job(&job, outcome);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // 空闲期间给已预热的 WS 发应用层心跳保活；若已断开则清理，下次按需重连。
+                            if let Some(session) = state.session.as_mut() {
+                                let ok = rt.block_on(session.ping()).is_ok();
+                                if !ok {
+                                    state.session = None;
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
             });
         let job_tx = match worker {
@@ -345,6 +364,43 @@ fn finish_job(job: &Job, outcome: UiEvent) {
 struct WorkerState {
     history: Option<HistoryStore>,
     client: Option<CachedClient>,
+    session: Option<RealtimeSession>,
+}
+
+/// 静默预热一条实时语音 WS 长连接（仅在已有登录 Cookie 或 Token 时执行）。
+async fn prewarm_session(settings_store: &SettingsStore, state: &mut WorkerState) {
+    let settings_v2 = settings_store
+        .load()
+        .map(|s| s.sanitized())
+        .unwrap_or_default();
+    let (base_url, token) = resolve_api_config(
+        &settings_v2,
+        std::env::var(ENV_BASE_URL).ok(),
+        std::env::var(ENV_TOKEN).ok(),
+    );
+    let cookie = std::env::var(ENV_COOKIE)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| AccountSession::load_cookies(settings_store));
+    if token.is_none() && cookie.is_none() {
+        return;
+    }
+    let Ok(client) = state.client_for(base_url, token, cookie) else {
+        return;
+    };
+    let Ok(ctx) = SignContext::from_env() else {
+        return;
+    };
+    let (os_version, screen) = detect_platform();
+    let imei = device_imei(&settings_v2.device_id);
+    let meta = RequestMeta::windows(&imei, &os_version, &screen);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if let Ok(ticket) = client.fetch_ticket(&ctx, &meta, now_ms).await {
+        if let Ok(session) = RealtimeSession::connect(ticket).await {
+            state.session = Some(session);
+        }
+    }
 }
 
 struct CachedClient {
@@ -525,12 +581,13 @@ async fn execute(
     };
 
     let ui_update = ui.clone();
-    let result = run_dictation(
+    let result = run_dictation_with_session(
         &client,
         &ctx,
         &meta,
         &config,
         history,
+        &mut state.session,
         stop,
         cancel,
         move |update| {

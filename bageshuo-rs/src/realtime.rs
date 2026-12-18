@@ -57,6 +57,17 @@ impl RealtimeSession {
         self.audio_bytes_sent
     }
 
+    /// 连接是否已关闭。
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// 在复用的长连接上开启新一次话语：分配新的 `utterance_id` 并清零字节计数。
+    pub fn reset_utterance(&mut self) {
+        self.utterance_id = uuid::Uuid::new_v4().to_string();
+        self.audio_bytes_sent = 0;
+    }
+
     /// 服务端要求的心跳间隔（缺省 20 秒）。
     pub fn heartbeat_interval(&self) -> std::time::Duration {
         let ms = self.ticket.connection_policy.heartbeat_interval_ms;
@@ -84,6 +95,27 @@ impl RealtimeSession {
             .await
             .map_err(|e| BsError::Protocol(format!("音频帧发送失败: {}", e)))?;
         self.audio_bytes_sent += frame.len() as u64;
+        Ok(())
+    }
+
+    /// 批量发送多帧 PCM16 音频，合并为一次底层 flush（用于 `utterance.ready` 后排空缓存帧）。
+    pub async fn send_audio_batch(&mut self, frames: &[Vec<u8>]) -> Result<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        self.ensure_open()?;
+        for frame in frames {
+            validate_audio_frame(frame)?;
+            self.socket
+                .feed(Message::Binary(frame.clone()))
+                .await
+                .map_err(|e| BsError::Protocol(format!("音频帧发送失败: {}", e)))?;
+            self.audio_bytes_sent += frame.len() as u64;
+        }
+        self.socket
+            .flush()
+            .await
+            .map_err(|e| BsError::Protocol(format!("音频帧刷写失败: {}", e)))?;
         Ok(())
     }
 

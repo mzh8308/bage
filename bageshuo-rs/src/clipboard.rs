@@ -10,11 +10,11 @@ use std::time::Duration;
 use crate::error::{BsError, Result};
 
 /// 粘贴后等待目标程序读取剪贴板的时长，再恢复快照。
-pub const RESTORE_DELAY: Duration = Duration::from_millis(150);
+pub const RESTORE_DELAY: Duration = Duration::from_millis(120);
 
 /// 粘贴前等待用户松开修饰键的最长时间，避免 Ctrl+V 变成 Ctrl+Shift+V / AltGr 组合。
 #[cfg(windows)]
-const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(400);
+const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// 只写入剪贴板。
 pub fn copy_text(text: &str) -> Result<()> {
@@ -38,9 +38,15 @@ pub async fn paste_text(text: &str) -> Result<bool> {
         let snapshot = windows_clipboard::snapshot();
         copy_text(text)?;
         let sent = send_ctrl_v();
-        tokio::time::sleep(RESTORE_DELAY).await;
         if let Some(snapshot) = snapshot {
-            windows_clipboard::restore(&snapshot);
+            // 在独立短生命周期线程里延迟恢复原剪贴板：既不阻塞当前链路进入「已完成」，
+            // 也不受 current-thread tokio 运行时退出 block_on 后暂停调度的影响。
+            let _ = std::thread::Builder::new()
+                .name("bageshuo-clipboard-restore".into())
+                .spawn(move || {
+                    std::thread::sleep(RESTORE_DELAY);
+                    windows_clipboard::restore(&snapshot);
+                });
         }
         sent?;
         Ok(true)
@@ -99,29 +105,70 @@ async fn wait_modifiers_released() {
         if !held || tokio::time::Instant::now() >= deadline {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
-/// Windows 剪贴板快照：按格式复制所有 HGLOBAL 数据，恢复时逐格式写回。
+/// 仅允许备份明确以 `HGLOBAL` 存储的标准剪贴板格式，绝不触碰 GDI 句柄
+///（`CF_BITMAP`=2、`CF_METAFILEPICT`=3、`CF_PALETTE`=9、`CF_ENHMETAFILE`=14 等）
+/// 或延迟渲染的私有格式——对 GDI 句柄调用 `GlobalSize`/`GlobalLock` 会直接触发
+/// `STATUS_ACCESS_VIOLATION` 闪退。
+///
+/// 备份 `CF_DIB`(8) 与 `CF_DIBV5`(17) 时，Windows 会自动合成 `CF_BITMAP`，
+/// 因此截图/图片、纯文本、文件列表都能安全无损恢复。
+#[cfg(any(windows, test))]
+fn is_safe_hglobal_format(format: u32) -> bool {
+    matches!(
+        format,
+        1  // CF_TEXT
+        | 7  // CF_OEMTEXT
+        | 8  // CF_DIB
+        | 13 // CF_UNICODETEXT
+        | 15 // CF_HDROP
+        | 16 // CF_LOCALE
+        | 17 // CF_DIBV5
+    )
+}
+
+/// Windows 剪贴板快照：仅安全复制 `HGLOBAL` 标准格式，恢复时逐格式写回。
 #[cfg(windows)]
 mod windows_clipboard {
+    use std::time::Duration;
+
     use windows::Win32::Foundation::{HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
         SetClipboardData,
     };
     use windows::Win32::System::Memory::{
-        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+        GlobalAlloc, GlobalFlags, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock,
+        GMEM_INVALID_HANDLE, GMEM_MOVEABLE,
     };
+
+    use super::is_safe_hglobal_format;
+
+    /// 单格式快照上限（32 MB），防止超大位图拖慢粘贴或耗尽内存。
+    const MAX_FORMAT_BYTES: usize = 32 * 1024 * 1024;
 
     pub struct Snapshot {
         formats: Vec<(u32, Vec<u8>)>,
     }
 
+    fn open_with_retry() -> bool {
+        for _ in 0..5 {
+            if unsafe { OpenClipboard(None).is_ok() } {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
     pub fn snapshot() -> Option<Snapshot> {
+        if !open_with_retry() {
+            return None;
+        }
         unsafe {
-            OpenClipboard(None).ok()?;
             let mut formats = Vec::new();
             let mut format = 0u32;
             loop {
@@ -129,12 +176,21 @@ mod windows_clipboard {
                 if format == 0 {
                     break;
                 }
+                if !is_safe_hglobal_format(format) {
+                    continue;
+                }
                 let Ok(handle) = GetClipboardData(format) else {
                     continue;
                 };
+                if handle.0.is_null() {
+                    continue;
+                }
                 let hglobal = HGLOBAL(handle.0);
+                if GlobalFlags(hglobal) == GMEM_INVALID_HANDLE {
+                    continue;
+                }
                 let size = GlobalSize(hglobal);
-                if size == 0 {
+                if size == 0 || size > MAX_FORMAT_BYTES {
                     continue;
                 }
                 let ptr = GlobalLock(hglobal) as *const u8;
@@ -151,19 +207,20 @@ mod windows_clipboard {
     }
 
     pub fn clear() {
+        if !open_with_retry() {
+            return;
+        }
         unsafe {
-            if OpenClipboard(None).is_ok() {
-                let _ = EmptyClipboard();
-                let _ = CloseClipboard();
-            }
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
         }
     }
 
     pub fn restore(snapshot: &Snapshot) {
+        if snapshot.formats.is_empty() || !open_with_retry() {
+            return;
+        }
         unsafe {
-            if OpenClipboard(None).is_err() {
-                return;
-            }
             let _ = EmptyClipboard();
             for (format, bytes) in &snapshot.formats {
                 let Ok(hglobal) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
@@ -171,11 +228,14 @@ mod windows_clipboard {
                 };
                 let ptr = GlobalLock(hglobal) as *mut u8;
                 if ptr.is_null() {
+                    let _ = GlobalFree(hglobal);
                     continue;
                 }
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
                 let _ = GlobalUnlock(hglobal);
-                let _ = SetClipboardData(*format, HANDLE(hglobal.0));
+                if SetClipboardData(*format, HANDLE(hglobal.0)).is_err() {
+                    let _ = GlobalFree(hglobal);
+                }
             }
             let _ = CloseClipboard();
         }
@@ -238,5 +298,17 @@ mod tests {
     fn restore_delay_is_short() {
         assert!(RESTORE_DELAY >= Duration::from_millis(50));
         assert!(RESTORE_DELAY <= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn safe_hglobal_format_rejects_gdi_handles() {
+        // 标准 HGLOBAL 格式允许备份
+        for fmt in [1, 7, 8, 13, 15, 16, 17] {
+            assert!(is_safe_hglobal_format(fmt), "format {fmt} should be safe");
+        }
+        // GDI / 私有 / 延迟渲染格式必须跳过（防止 GlobalLock 触发 Access Violation）
+        for fmt in [2, 3, 9, 14, 0x80, 0x82, 0x300, 0xC001] {
+            assert!(!is_safe_hglobal_format(fmt), "format {fmt} must be rejected");
+        }
     }
 }

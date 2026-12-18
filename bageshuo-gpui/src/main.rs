@@ -8,12 +8,13 @@ mod login_window;
 mod overlay;
 mod runtime;
 mod selftest;
+mod sound;
 mod state;
 mod theme;
 mod tray;
 mod views;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use assets::Assets;
@@ -21,11 +22,11 @@ use bageshuo_rs::hotkey::HotkeyAction;
 use bageshuo_rs::pipeline::PipelineUpdate;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgba, size, AnyWindowHandle, App, AppContext, Application, Bounds, Context,
-    FocusHandle, IntoElement, KeyDownEvent, Render, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions,
+    div, point, px, rgba, size, AnyWindowHandle, App, AppContext, Application, Bounds, Context,
+    FocusHandle, IntoElement, KeyDownEvent, Render, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
-use overlay::{OverlayState, OverlayView};
+use overlay::{OverlayCommand, OverlayState, OverlayView};
 use runtime::{Runtime, UiEvent};
 use state::{AppModel, Page, Recorder};
 use tray::{Tray, TrayEvent};
@@ -48,15 +49,27 @@ impl Root {
             model.toast(err.clone());
         }
 
-        // 轮询后台事件（热键 / 听写链路）与托盘事件，在主线程更新状态。
+        // 轮询后台事件（热键 / 听写链路）、浮层交互指令与托盘事件，在主线程更新状态。
         let events = runtime.events.clone();
         let mut tray = Tray::start();
-        let overlay_state = Arc::new(Mutex::new(OverlayState::default()));
+        let (overlay_cmd_tx, overlay_cmd_rx) = mpsc::channel::<OverlayCommand>();
+        let overlay_state = Arc::new(Mutex::new(OverlayState {
+            cmd_tx: Some(overlay_cmd_tx),
+            ..Default::default()
+        }));
         let overlay_state_poll = overlay_state.clone();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(40))
-                .await;
+            let overlay_tick = overlay_state_poll
+                .lock()
+                .map(|s| s.recorder.active)
+                .unwrap_or(false);
+            // 录音/整理期间 16ms（~60fps）刷新波形与动画，空闲时 50ms 降功耗。
+            let poll_interval = if overlay_tick {
+                Duration::from_millis(16)
+            } else {
+                Duration::from_millis(50)
+            };
+            cx.background_executor().timer(poll_interval).await;
             let batch: Vec<UiEvent> = {
                 let mut out = Vec::new();
                 if let Ok(rx) = events.lock() {
@@ -66,6 +79,10 @@ impl Root {
                 }
                 out
             };
+            let mut overlay_cmds = Vec::new();
+            while let Ok(cmd) = overlay_cmd_rx.try_recv() {
+                overlay_cmds.push(cmd);
+            }
             let tray_events = tray.poll();
             let mut login_results = Vec::new();
             while let Some(result) = login_window::poll_result() {
@@ -84,6 +101,7 @@ impl Root {
                 .read_with(cx, |root, _| root.model.toast.is_some())
                 .unwrap_or(false);
             if batch.is_empty()
+                && overlay_cmds.is_empty()
                 && tray_events.is_empty()
                 && login_results.is_empty()
                 && !overlay_tick
@@ -97,6 +115,9 @@ impl Root {
                         TrayEvent::ShowMain => root.show_main_window(cx),
                         TrayEvent::Quit => cx.quit(),
                     }
+                }
+                for cmd in overlay_cmds {
+                    root.on_overlay_command(cmd, cx);
                 }
                 for event in batch {
                     root.on_runtime_event(event, cx);
@@ -158,14 +179,32 @@ impl Root {
         cx.notify();
     }
 
+    fn on_overlay_command(&mut self, cmd: OverlayCommand, cx: &mut Context<Self>) {
+        match cmd {
+            OverlayCommand::StopRecording => {
+                if self.model.recorder.active {
+                    let current = self.model.recorder.action.unwrap_or(HotkeyAction::Polish);
+                    self.runtime.stop_action(current);
+                }
+            }
+            OverlayCommand::DismissQuietTip => {
+                self.model.recorder.quiet_dismissed = true;
+                self.sync_overlay();
+                self.refresh_overlay(cx);
+            }
+            OverlayCommand::CloseOverlay => {
+                self.overlay_gen = self.overlay_gen.wrapping_add(1);
+                if let Some(handle) = self.overlay.take() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn on_runtime_event(&mut self, event: UiEvent, cx: &mut Context<Self>) {
         match event {
             UiEvent::Started { action } => {
-                let label = match action {
-                    HotkeyAction::Polish => "口述",
-                    HotkeyAction::Translate => "翻译",
-                    HotkeyAction::Ask => "问答",
-                };
                 self.model.recorder = Recorder {
                     active: true,
                     action: Some(action),
@@ -173,14 +212,14 @@ impl Root {
                     phase: "正在连接…".to_string(),
                     ..Default::default()
                 };
-                self.sync_overlay();
                 if let Ok(mut state) = self.overlay_state.lock() {
-                    state.action_label = label.to_string();
+                    state.action = action;
                 }
+                self.sync_overlay();
                 self.show_overlay(cx);
                 self.refresh_overlay(cx);
                 if self.model.settings.settings.interaction_sounds {
-                    state::play_cue();
+                    state::play_start_cue();
                 }
                 cx.notify();
             }
@@ -189,23 +228,44 @@ impl Root {
                     PipelineUpdate::Capturing { .. } => {
                         self.model.recorder.phase = "正在聆听…".to_string();
                     }
+                    PipelineUpdate::AudioLevel { rms } => {
+                        // 指数平滑波形电平，兼顾灵敏度与流畅度。
+                        let prev = self.model.recorder.audio_rms;
+                        self.model.recorder.audio_rms = prev * 0.45 + rms * 0.55;
+                        if rms > 0.015 {
+                            self.model.recorder.heard_voice = true;
+                        }
+                    }
                     PipelineUpdate::Connected => {}
                     PipelineUpdate::Started { .. } => {
                         self.model.recorder.phase = "正在聆听…".to_string();
                     }
                     PipelineUpdate::Partial { text } => {
                         self.model.recorder.phase = "正在聆听…".to_string();
+                        if !text.trim().is_empty() {
+                            self.model.recorder.heard_voice = true;
+                        }
                         self.model.recorder.partial = text;
                     }
                     PipelineUpdate::Final { text } => {
                         self.model.recorder.phase = "正在整理…".to_string();
+                        if !text.trim().is_empty() {
+                            self.model.recorder.heard_voice = true;
+                        }
                         self.model.recorder.final_text = text;
                     }
                     PipelineUpdate::Generated { text } => {
                         self.model.recorder.final_text = text;
                     }
                     PipelineUpdate::Finalizing => {
-                        self.model.recorder.phase = "正在生成结果…".to_string();
+                        self.model.recorder.processing = true;
+                        self.model.recorder.phase = "正在整理…".to_string();
+                        if !self.model.recorder.stop_sound_played
+                            && self.model.settings.settings.interaction_sounds
+                        {
+                            self.model.recorder.stop_sound_played = true;
+                            state::play_stop_cue();
+                        }
                     }
                     PipelineUpdate::Pasted => {
                         self.model.recorder.phase = "已粘贴".to_string();
@@ -217,8 +277,12 @@ impl Root {
                 cx.notify();
             }
             UiEvent::Finished { output, error } => {
+                let last_action = self.model.recorder.action.unwrap_or(HotkeyAction::Polish);
                 self.model.recorder.active = false;
+                self.model.recorder.processing = false;
                 self.model.recorder.action = None;
+                self.model.recorder.audio_rms = 0.0;
+                let failed = error.is_some();
                 match (output, error) {
                     (_, Some(err)) => {
                         self.model.recorder.error = Some(err.clone());
@@ -237,12 +301,29 @@ impl Root {
                     }
                     (None, None) => {}
                 }
+                if !self.model.recorder.stop_sound_played
+                    && self.model.settings.settings.interaction_sounds
+                {
+                    self.model.recorder.stop_sound_played = true;
+                    state::play_stop_cue();
+                }
                 self.sync_overlay();
                 self.refresh_overlay(cx);
-                self.schedule_overlay_close(cx);
-                if self.model.settings.settings.interaction_sounds {
-                    state::play_cue();
-                }
+
+                let s = &self.model.settings.settings;
+                let shows_result_card = !failed
+                    && !self.model.recorder.final_text.trim().is_empty()
+                    && (!s.auto_paste
+                        || (last_action == HotkeyAction::Translate && s.show_translation_result)
+                        || (last_action != HotkeyAction::Translate && s.show_dictation_result));
+                let close_delay = if failed {
+                    Duration::from_millis(2200)
+                } else if shows_result_card {
+                    Duration::from_millis(4500)
+                } else {
+                    Duration::from_millis(1100)
+                };
+                self.schedule_overlay_close(close_delay, cx);
                 cx.notify();
             }
         }
@@ -255,7 +336,17 @@ impl Root {
             return;
         }
         let state = self.overlay_state.clone();
-        let bounds = Bounds::centered(None, size(px(440.), px(104.)), cx);
+        let w = px(overlay::OVERLAY_W);
+        let h = px(overlay::OVERLAY_H);
+        // 定位在主屏底部居中（任务栏正上方），对齐原版悬浮窗位置。
+        let bounds = if let Some(display) = cx.primary_display() {
+            let db = display.bounds();
+            let x = db.origin.x + (db.size.width - w) / 2.0;
+            let y = db.origin.y + db.size.height - h - px(58.0);
+            Bounds::new(point(x, y), size(w, h))
+        } else {
+            Bounds::centered(None, size(w, h), cx)
+        };
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -266,9 +357,13 @@ impl Root {
                 is_resizable: false,
                 is_movable: true,
                 is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            move |_, cx| cx.new(|_| OverlayView::new(state)),
+            move |window, cx| {
+                overlay::configure_overlay_window(window);
+                cx.new(|_| OverlayView::new(state))
+            },
         );
         if let Ok(handle) = opened {
             self.overlay = Some(handle);
@@ -285,17 +380,19 @@ impl Root {
     /// 把最新的 recorder 状态同步给浮层窗口（首次打开与后续每次更新都走这里）。
     fn sync_overlay(&self) {
         if let Ok(mut state) = self.overlay_state.lock() {
+            let s = &self.model.settings.settings;
             state.recorder = self.model.recorder.clone();
-            state.show_partial = self.model.settings.settings.show_live_transcript;
+            state.show_partial = s.show_live_transcript;
+            state.show_dictation_result = s.show_dictation_result;
+            state.show_translation_result = s.show_translation_result;
+            state.auto_paste = s.auto_paste;
         }
     }
 
-    fn schedule_overlay_close(&mut self, cx: &mut Context<Self>) {
+    fn schedule_overlay_close(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let generation = self.overlay_gen;
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1600))
-                .await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |root, cx| {
                 if root.overlay_gen == generation {
                     if let Some(handle) = root.overlay.take() {

@@ -73,6 +73,10 @@ pub enum PipelineUpdate {
         sample_rate: u32,
         channels: u16,
     },
+    /// 实时音频电平（归一化 RMS，范围 0.0–1.0），用于驱动浮层波形与低音量提示。
+    AudioLevel {
+        rms: f32,
+    },
     Connected,
     Started {
         request_id: String,
@@ -108,7 +112,7 @@ pub struct DictationOutcome {
     pub duration_ms: i64,
 }
 
-/// 执行一次完整听写。
+/// 执行一次完整听写（不复用外部连接）。
 ///
 /// - `stop` 置位表示「松开热键/结束说话」：停止采集并让服务端立即收尾，仍等待最终结果；
 /// - `cancelled` 置位表示硬取消：直接取消会话并返回错误。
@@ -119,6 +123,40 @@ pub async fn run_dictation<F>(
     meta: &RequestMeta,
     config: &PipelineConfig,
     history: Option<&HistoryStore>,
+    stop: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    on_update: F,
+) -> Result<DictationOutcome>
+where
+    F: FnMut(PipelineUpdate),
+{
+    let mut ephemeral = None;
+    run_dictation_with_session(
+        client,
+        ctx,
+        meta,
+        config,
+        history,
+        &mut ephemeral,
+        stop,
+        cancelled,
+        on_update,
+    )
+    .await
+}
+
+/// 执行一次完整听写，并优先复用 `session_slot` 中已预热的 WebSocket 长连接。
+///
+/// 复用连接可省去每次按下热键时的取票 HTTP RTT 与 TCP/TLS/WS 握手（约 300–700ms）；
+/// 若旧连接已断开或服务端空闲超时，则自动重新取票建连。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_dictation_with_session<F>(
+    client: &ApiClient,
+    ctx: &SignContext,
+    meta: &RequestMeta,
+    config: &PipelineConfig,
+    history: Option<&HistoryStore>,
+    session_slot: &mut Option<RealtimeSession>,
     stop: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     mut on_update: F,
@@ -143,6 +181,7 @@ where
         ctx,
         meta,
         config,
+        session_slot,
         &mut controller,
         &mut rx,
         &stop,
@@ -191,6 +230,7 @@ async fn run_session<F>(
     ctx: &SignContext,
     meta: &RequestMeta,
     config: &PipelineConfig,
+    session_slot: &mut Option<RealtimeSession>,
     controller: &mut capture::CaptureController,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<CaptureMessage>,
     stop: &Arc<AtomicBool>,
@@ -200,11 +240,6 @@ async fn run_session<F>(
 where
     F: FnMut(PipelineUpdate),
 {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let ticket = client.fetch_ticket(ctx, meta, now_ms).await?;
-    let mut session = RealtimeSession::connect(ticket).await?;
-    on_update(PipelineUpdate::Connected);
-
     let mut payload = StartPayload::new(config.operation, config.target_language.clone())?;
     payload.selected_text = config
         .selected_text
@@ -212,7 +247,28 @@ where
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(4_000).collect());
-    let request_id = session.start_utterance(payload).await?;
+
+    // 优先复用预热的 WS 连接；若连接已失效则透明重建。
+    let (mut session, request_id) = match session_slot.take() {
+        Some(mut warm) if !warm.is_closed() => {
+            warm.reset_utterance();
+            match warm.start_utterance(payload.clone()).await {
+                Ok(request_id) => {
+                    on_update(PipelineUpdate::Connected);
+                    (warm, request_id)
+                }
+                Err(_) => {
+                    let _ = warm.close().await;
+                    connect_and_start(client, ctx, meta, payload, on_update).await?
+                }
+            }
+        }
+        Some(warm) => {
+            let _ = warm.close().await;
+            connect_and_start(client, ctx, meta, payload, on_update).await?
+        }
+        None => connect_and_start(client, ctx, meta, payload, on_update).await?,
+    };
     on_update(PipelineUpdate::Started { request_id });
 
     let mut outcome = DictationOutcome::default();
@@ -231,6 +287,7 @@ where
         heartbeat_period,
     );
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut keep_alive = false;
 
     loop {
         if cancelled.load(Ordering::SeqCst) {
@@ -269,8 +326,9 @@ where
             on_update(PipelineUpdate::Finalizing);
         }
         if end_requested && !end_sent && ready {
-            for frame in pending_audio.drain(..) {
-                session.send_audio(&frame).await?;
+            if !pending_audio.is_empty() {
+                session.send_audio_batch(&pending_audio).await?;
+                pending_audio.clear();
             }
             session.end_utterance().await?;
             end_sent = true;
@@ -284,6 +342,9 @@ where
                         on_update(PipelineUpdate::Capturing { device, sample_rate, channels });
                     }
                     Some(CaptureMessage::Frame(frame)) => {
+                        on_update(PipelineUpdate::AudioLevel {
+                            rms: pcm16le_rms(&frame),
+                        });
                         if ready {
                             session.send_audio(&frame).await?;
                         } else {
@@ -309,8 +370,9 @@ where
                 match event? {
                     Some(ServerEvent::Utterance { kind, .. }) if kind == "utterance.ready" => {
                         ready = true;
-                        for frame in pending_audio.drain(..) {
-                            session.send_audio(&frame).await?;
+                        if !pending_audio.is_empty() {
+                            session.send_audio_batch(&pending_audio).await?;
+                            pending_audio.clear();
                         }
                     }
                     Some(ServerEvent::TranscriptPartial { full_text, .. }) => {
@@ -322,12 +384,20 @@ where
                         on_update(PipelineUpdate::Final {
                             text: outcome.transcript.clone(),
                         });
-                        // 不在此处结束录音：用户按住热键停顿说多句时仍继续采集；
-                        // 也不提前跳出循环：翻译/润色结果在随后的 generation.completed 返回。
+                        // 口述且关闭「智能润色」且已请求结束时，拿到终态转写即可直接完成，无需等大模型。
+                        if end_sent
+                            && config.mode_label == "dictate"
+                            && !config.smart_polish
+                            && !outcome.transcript.trim().is_empty()
+                        {
+                            keep_alive = true;
+                            break;
+                        }
                     }
                     Some(ServerEvent::GenerationCompleted { result_text, .. }) => {
                         outcome.generated = Some(result_text.clone());
                         on_update(PipelineUpdate::Generated { text: result_text });
+                        keep_alive = true;
                         break;
                     }
                     Some(ServerEvent::GenerationFailed {
@@ -370,13 +440,16 @@ where
             } => {
                 break;
             }
-            // 定期回到循环顶部检查 stop / cancelled / max_duration，
-            // 避免无音频帧或等待服务端事件时无法及时响应松开热键 / Esc。
-            _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+            // 定期回到循环顶部检查 stop / cancelled / max_duration（10ms 保证松手即响应）。
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
         }
     }
 
-    let _ = session.close().await;
+    if keep_alive && !session.is_closed() {
+        *session_slot = Some(session);
+    } else {
+        let _ = session.close().await;
+    }
     outcome.output = select_output(
         &outcome.transcript,
         outcome.generated.as_deref(),
@@ -389,6 +462,38 @@ where
         config.remove_trailing_period,
     );
     Ok(outcome)
+}
+
+async fn connect_and_start<F>(
+    client: &ApiClient,
+    ctx: &SignContext,
+    meta: &RequestMeta,
+    payload: StartPayload,
+    on_update: &mut F,
+) -> Result<(RealtimeSession, String)>
+where
+    F: FnMut(PipelineUpdate),
+{
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let ticket = client.fetch_ticket(ctx, meta, now_ms).await?;
+    let mut session = RealtimeSession::connect(ticket).await?;
+    on_update(PipelineUpdate::Connected);
+    let request_id = session.start_utterance(payload).await?;
+    Ok((session, request_id))
+}
+
+/// 计算 PCM16LE 音频帧的归一化 RMS 电平（0.0–1.0）。
+pub fn pcm16le_rms(frame: &[u8]) -> f32 {
+    let samples = frame.len() / 2;
+    if samples == 0 {
+        return 0.0;
+    }
+    let mut sum_sq = 0.0f64;
+    for chunk in frame.chunks_exact(2) {
+        let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f64 / i16::MAX as f64;
+        sum_sq += s * s;
+    }
+    (sum_sq / samples as f64).sqrt().clamp(0.0, 1.0) as f32
 }
 
 /// 选择最终输出文本：
@@ -548,5 +653,17 @@ mod tests {
         append_transcript(&mut mixed, "hello");
         append_transcript(&mut mixed, "世界");
         assert_eq!(mixed, "hello世界");
+    }
+
+    #[test]
+    fn pcm16le_rms_measures_silence_and_signal() {
+        assert_eq!(pcm16le_rms(&[]), 0.0);
+        assert_eq!(pcm16le_rms(&[0u8; 64]), 0.0);
+        let mut loud = Vec::new();
+        for _ in 0..32 {
+            loud.extend_from_slice(&(i16::MAX / 2).to_le_bytes());
+        }
+        let rms = pcm16le_rms(&loud);
+        assert!((rms - 0.5).abs() < 0.02, "expected ~0.5, got {rms}");
     }
 }

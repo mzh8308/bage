@@ -161,6 +161,18 @@ pub struct Recorder {
     pub final_text: String,
     pub error: Option<String>,
     pub elapsed_ms: u64,
+    /// 当前音频电平（归一化 RMS，0.0–1.0），驱动浮层实时波形。
+    pub audio_rms: f32,
+    /// 是否正在整理/生成结果（对应官方「思考中」状态）。
+    pub processing: bool,
+    /// 本次录音是否已检测到有效人声（用于判定「声音有点轻」）。
+    pub heard_voice: bool,
+    /// 用户是否手动关闭了「声音有点轻」提示卡片。
+    pub quiet_dismissed: bool,
+    /// 本次会话是否已播放结束提示音（避免 Finalizing 与 Finished 重复播放）。
+    pub stop_sound_played: bool,
+    /// 浮层点击复制后的短暂反馈标记。
+    pub copied: bool,
 }
 
 impl Recorder {
@@ -173,6 +185,16 @@ impl Recorder {
     pub fn elapsed_label(&self) -> String {
         let secs = self.elapsed().as_secs();
         format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+
+    /// 录音超过 2.5 秒仍未检测到有效人声时展示「声音有点轻」提示。
+    pub fn should_show_quiet_tip(&self) -> bool {
+        self.active
+            && !self.processing
+            && !self.heard_voice
+            && !self.quiet_dismissed
+            && self.partial.trim().is_empty()
+            && self.elapsed() >= Duration::from_millis(2500)
     }
 }
 
@@ -191,14 +213,13 @@ pub struct HotkeyRecording {
     pub append: bool,
 }
 
-/// 播放一次提示音（Windows 系统提示音；其他平台无操作）。
-pub fn play_cue() {
-    #[cfg(windows)]
-    unsafe {
-        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
-            windows::Win32::UI::WindowsAndMessaging::MB_OK,
-        );
-    }
+/// 播放开始/结束提示音（复刻原版正弦滑音）。
+pub fn play_start_cue() {
+    crate::sound::play_start();
+}
+
+pub fn play_stop_cue() {
+    crate::sound::play_stop();
 }
 
 /// 同步系统开机自启项（Windows 写 `HKCU\...\Run`；其他平台无操作）。

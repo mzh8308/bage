@@ -152,6 +152,7 @@ fn run(pcm: &str, mode: &str, target: Option<&str>) -> bageshuo_rs::Result<Value
             |update| {
                 let label = match update {
                     PipelineUpdate::Capturing { device, .. } => format!("capturing:{device}"),
+                    PipelineUpdate::AudioLevel { .. } => String::new(),
                     PipelineUpdate::Connected => "connected".into(),
                     PipelineUpdate::Started { request_id } => format!("started:{request_id}"),
                     PipelineUpdate::Partial { text } => format!("partial:{text}"),

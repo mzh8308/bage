@@ -60,7 +60,7 @@ pub fn show_window(window: &mut gpui::Window) {
 }
 
 #[cfg(windows)]
-fn hwnd_of(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
+pub(crate) fn hwnd_of(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = HasWindowHandle::window_handle(window).ok()?;
     match handle.as_raw() {

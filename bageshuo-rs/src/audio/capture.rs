@@ -163,7 +163,7 @@ fn run_capture(
         .map_err(|e| BsError::Audio(format!("启动采集失败: {}", e)))?;
 
     while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
     drop(stream);
     // 停止采集时把不足一帧的尾音也发出去（最多 159ms），避免最后几个字被截断。

@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 460f212..f2ce13c 100644
+index 460f212..b035fff 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -15,7 +15,7 @@ repository = "https://github.com/anomalyco/hex"
@@ -11,13 +11,15 @@ index 460f212..f2ce13c 100644
  
  [[test]]
  name = "keyboard_layout"
-@@ -192,6 +192,9 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
+@@ -192,6 +192,11 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
  
  [target.'cfg(target_os = "windows")'.dependencies]
  arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
 +# 网易实时语音内核（取票签名、WS 协议、会话），源码来自同仓库检出的 bage/。
 +# 不带音频采集与剪贴板：Hex 自己录音和粘贴，且两边的 cpal 版本不能共存。
 +bageshuo-rs = { path = "bage/bageshuo-rs", default-features = false }
++# 网易网关只认登录页写下的 Cookie：登录窗口（WebView2）在这里，源码同在 bage/。
++bageshuo-login = { path = "bage/bageshuo-login" }
  # The Schannel connector `net::tls12` builds; the same crate and version ureq
  # already uses for TLS, so nothing new is compiled.
  native-tls = { version = "0.2.18", default-features = false }
@@ -36,8 +38,22 @@ index f88b65d..f4a9d00 100644
      crate::transcription::models::validate(&selection)
          .is_ok_and(|model| crate::transcription::models::is_ready(&model, &selection.language))
  }
+diff --git a/src/local_api/model_prepare.rs b/src/local_api/model_prepare.rs
+index 9fff7a9..3326c61 100644
+--- a/src/local_api/model_prepare.rs
++++ b/src/local_api/model_prepare.rs
+@@ -48,7 +48,8 @@ pub(super) fn stream_model_prepare(
+     let preparer: ModelPreparer = Box::new({
+         let model = model.clone();
+         move |canceled, downloaded, stage| {
+-            if model.runtime.is_gguf() {
++            // 网易内核不下载任何本地模型，准备直接算完成。
++            if !crate::transcription::engine::netease::enabled() && model.runtime.is_gguf() {
+                 crate::transcription::models::download_with_stage_progress(
+                     &model,
+                     &canceled,
 diff --git a/src/transcription/engine.rs b/src/transcription/engine.rs
-index 070d338..f28997e 100644
+index 070d338..70742b9 100644
 --- a/src/transcription/engine.rs
 +++ b/src/transcription/engine.rs
 @@ -17,6 +17,7 @@ mod pause_chunks;
@@ -205,7 +221,7 @@ index 070d338..f28997e 100644
          self.running.enter(&job.cancel);
 +        if netease::enabled() {
 +            // 兜底：实时流没建成或中途断了，把整段录音补传给网易。
-+            let result = netease::transcribe_whole(&clip, &job.cancel).map(|heard| Transcribed {
++            let result = netease::transcribe_whole(&clip, &|| job.cancel.is_cancelled()).map(|heard| Transcribed {
 +                model: None,
 +                text: heard.text.trim().to_string(),
 +                language: heard.language,
@@ -219,6 +235,114 @@ index 070d338..f28997e 100644
          let Some(model) = self.model() else {
              let reason = match self.slot.reload_error() {
                  Some(error) => format!("the speech model could not be reloaded: {error}"),
+diff --git a/src/transcription/local_transcriber.rs b/src/transcription/local_transcriber.rs
+index deb5425..ce9e5b4 100644
+--- a/src/transcription/local_transcriber.rs
++++ b/src/transcription/local_transcriber.rs
+@@ -415,6 +415,12 @@ impl LocalTranscriber {
+ 
+     fn load_where(selection: &TranscriptionSelection, canceled: &AtomicBool) -> Result<Self> {
+         check_canceled(canceled)?;
++        // 网易内核下没有任何入口该加载本地模型：所有加载都从这里过，这里拒了就是真不加载。
++        if crate::transcription::engine::netease::enabled() {
++            return Err(eyre!(
++                "local speech models are off in this build: the NetEase engine is in use"
++            ));
++        }
+         let backend = init_backends()?;
+         let preference = device();
+         if backend == Backend::Cpu || preference == TranscriptionDevice::Cpu {
+diff --git a/src/transcription/readiness.rs b/src/transcription/readiness.rs
+index 8b1e44e..3b926db 100644
+--- a/src/transcription/readiness.rs
++++ b/src/transcription/readiness.rs
+@@ -24,6 +24,15 @@ pub struct ModelReadiness {
+ 
+ /// Evaluates `model`'s readiness for `language`.
+ pub fn readiness(model: &ModelDefinition, language: &str) -> ModelReadiness {
++    // 网易内核不依赖任何本地模型文件：每个模型都算就绪，没人会去催下载或校验。
++    if crate::transcription::engine::netease::enabled() {
++        return ModelReadiness {
++            installed: true,
++            verified: true,
++            ready: true,
++            needs_check: false,
++        };
++    }
+     let installed = is_installed(model, language);
+     let verified = if model.runtime.is_gguf() {
+         is_verified(model)
+diff --git a/src/transcription/service.rs b/src/transcription/service.rs
+index 8709104..4be4fbd 100644
+--- a/src/transcription/service.rs
++++ b/src/transcription/service.rs
+@@ -382,6 +382,11 @@ fn prepare(
+     selection: &TranscriptionSelection,
+     canceled: &Arc<AtomicBool>,
+ ) -> std::result::Result<(), TranscriptionServiceError> {
++    // 网易内核没有本地模型可备：什么都不加载。
++    if crate::transcription::engine::netease::enabled() {
++        *active = WarmTranscriber::default();
++        return Ok(());
++    }
+     if let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared()
+         && engine.holds(selection)
+     {
+@@ -501,6 +506,11 @@ fn transcribe(
+     timings: TimestampLevel,
+ ) -> std::result::Result<Transcript, TranscriptionServiceError> {
+     check_canceled(canceled)?;
++    // 网易内核：整段录音补传给云端，服务自己不持有任何模型。
++    if crate::transcription::engine::netease::enabled() {
++        *active = WarmTranscriber::default();
++        return netease(&clip, canceled, timings);
++    }
+     let mut samples = clip.samples;
+     if heard_nothing(selection, &samples, timings) {
+         return Ok(Transcript::default());
+@@ -535,6 +545,26 @@ fn transcribe(
+     Ok(transcript)
+ }
+ 
++/// 网易内核的一次整段识别：云端不给时间戳，要了就按模型给不了处理。
++fn netease(
++    clip: &AudioClip,
++    canceled: &Arc<AtomicBool>,
++    timings: TimestampLevel,
++) -> std::result::Result<Transcript, TranscriptionServiceError> {
++    if timings != TimestampLevel::None {
++        return Err(TranscriptionServiceError::Timestamps);
++    }
++    let canceled = canceled.clone();
++    crate::transcription::engine::netease::transcribe_whole(&clip.samples, &move || {
++        canceled.load(Ordering::Acquire)
++    })
++    .map(|heard| Transcript {
++        text: heard.text,
++        ..Default::default()
++    })
++    .map_err(TranscriptionServiceError::Inference)
++}
++
+ /// Whether a GGUF clip holds only silence, as a long GGUF clip's silent
+ /// chunks are skipped: models invent text for silence (#1194) or run to their
+ /// generation cap (#968). Only an installed speech detector is asked, so a
+diff --git a/src/windows/app.rs b/src/windows/app.rs
+index 1998d8f..552e868 100644
+--- a/src/windows/app.rs
++++ b/src/windows/app.rs
+@@ -300,6 +300,11 @@ impl WindowsDesktopHost {
+         };
+         crate::transcription::models::delete_set_aside();
+         host.refresh_personal_commands_host();
++        // 网易内核要登录态：没有就打开登录窗口（之后听写遇到 401 还会再开）。
++        // 自带数据目录的实例（测试、基准）不弹。
++        if custom_root().is_none() {
++            crate::transcription::engine::netease::ensure_login();
++        }
+         // The microphone stays cold until first-run setup is ready.
+         if host.settings.enable_on_launch {
+             if host.setup_done() {
 diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
 index 159bab6..cb4826f 100644
 --- a/src/windows/dictation.rs

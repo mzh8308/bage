@@ -3,6 +3,10 @@
 //!
 //! 引擎线程是同步的，`bageshuo_rs` 是 tokio 异步的：这里起一条常驻线程跑
 //! current_thread 运行时，两边用通道通信。引擎线程上只有等终态会阻塞。
+//!
+//! 登录态：网关只认登录页写下的 `DICT_UT` / `DICT_SESS` / `DICT_LOGIN` Cookie，
+//! 存在配置的 `login.cookies` 里。没有或失效时打开登录窗口（`bageshuo_login`），
+//! 登录成功后落盘，下一次请求自然带上。
 
 use std::time::Duration;
 
@@ -12,13 +16,19 @@ use super::Partial;
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 /// `utterance.end` 之后等终态的上限：识别之后润色还要走一次大模型。
 const FINALIZE_TIMEOUT: Duration = Duration::from_secs(20);
-/// 整段补传时音频最多领先实时多久。票据的 `maxAudioLeadMs` 报 0 就取这个值；
-/// 一次抓包样本是 3000。
-const MAX_LEAD: Duration = Duration::from_millis(3_000);
-/// 一帧 1280 字节是 40 ms 音频。
+/// 票据的 `maxAudioLeadMs` 报 0 时按这个值算；一次抓包样本是 3000。
+const MAX_LEAD_MS: u64 = 3_000;
+/// 音频领先实时量的余量：卡着上限发，网络抖一下就会超。
+const LEAD_MARGIN_MS: u64 = 500;
+/// 一帧 1280 字节是 40 ms 音频、640 个采样。
 const FRAME_MS: u64 = 40;
+const FRAME_SAMPLES: usize = 640;
+/// 整段补传时一句最多带多长的音频，再长就切段（段尾找最安静处下刀）。
+const PIECE_SAMPLES: usize = 20 * 16_000;
+/// 切段时在段尾这么大的范围里找下刀点，避免切断字词。
+const CUT_WINDOW: usize = 2 * 16_000;
 
-pub(crate) use service::{NeteaseStream, enabled, transcribe_whole};
+pub(crate) use service::{NeteaseStream, enabled, ensure_login, transcribe_whole};
 
 #[cfg(target_os = "windows")]
 mod service {
@@ -26,15 +36,23 @@ mod service {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use bageshuo_rs::api::client::ApiClient;
+    use bageshuo_rs::api::client::{
+        ApiClient, DEFAULT_BASE_URL, ENV_BASE_URL, ENV_COOKIE, ENV_TOKEN,
+    };
     use bageshuo_rs::config::SettingsStore;
-    use bageshuo_rs::protocol::ticket::{RequestMeta, SignContext};
+    use bageshuo_rs::protocol::ticket::{RequestMeta, SignContext, TicketResponse};
     use bageshuo_rs::protocol::ws::{AUDIO_FRAME_BYTES, Operation, ServerEvent, StartPayload};
     use bageshuo_rs::realtime::RealtimeSession;
+    use bageshuo_rs::BsError;
+    use bageshuo_login::device::{detect_platform, device_imei};
+    use bageshuo_login::login::{self as login_window, LoginResult};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
     use super::super::streaming::StreamFeed;
-    use super::{FINALIZE_TIMEOUT, FRAME_MS, MAX_LEAD, READY_TIMEOUT};
+    use super::{
+        CUT_WINDOW, FINALIZE_TIMEOUT, FRAME_MS, FRAME_SAMPLES, LEAD_MARGIN_MS, MAX_LEAD_MS,
+        PIECE_SAMPLES, READY_TIMEOUT,
+    };
     use crate::transcription::Heard;
 
     use super::Partial;
@@ -111,6 +129,13 @@ mod service {
         No(Option<String>),
     }
 
+    /// 打开登录窗口的结果，决定给用户看哪句话。
+    enum Login {
+        Opened,
+        AlreadyOpen,
+        Unavailable(String),
+    }
+
     /// f32 采样转 PCM16LE，按 1280 字节（40 ms）一帧切；尾帧补零。
     #[derive(Default)]
     struct PcmFrames {
@@ -152,43 +177,97 @@ mod service {
         meta: RequestMeta,
     }
 
-    /// 登录态：环境变量优先；没有就读本机已有的叭哥说登录态（与原版、GPUI 版共用
-    /// `%APPDATA%\com.bageshuo` 里的配置）。
-    fn credentials() -> Outcome<Credentials> {
-        let client =
-            ApiClient::from_env().map_err(|error| format!("语音服务配置不可用: {error}"))?;
-        let saved = SettingsStore::with_default_dir()
+    fn env_value(name: &str) -> Option<String> {
+        std::env::var(name)
             .ok()
-            .map(|store| store.load_raw_json());
-        let text = |path: &[&str]| {
-            saved.as_ref().and_then(|root| {
-                let mut value = root;
-                for key in path {
-                    value = value.get(*key)?;
-                }
-                value.as_str()
-            })
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    }
+
+    /// 本机已有的叭哥说配置原样读出来（与原版、GPUI 版共用
+    /// `%APPDATA%\com.bageshuo`）；读不到当空配置。
+    fn saved_settings() -> serde_json::Value {
+        SettingsStore::with_default_dir()
+            .map(|store| store.load_raw_json())
+            .unwrap_or_else(|_| serde_json::json!({}))
+    }
+
+    fn text_at(root: &serde_json::Value, path: &[&str]) -> Option<String> {
+        let mut value = root;
+        for key in path {
+            value = value.get(*key)?;
+        }
+        value
+            .as_str()
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string)
-        };
-        let cookie = (!client.has_cookie())
-            .then(|| text(&["login", "cookies"]))
-            .flatten();
-        let token = (!client.has_token())
-            .then(|| text(&["accountSessionToken"]))
-            .flatten();
-        let client = if cookie.is_some() || token.is_some() {
-            ApiClient::with_auth(client.base_url(), token, cookie)
-                .map_err(|error| format!("语音服务配置不可用: {error}"))?
-        } else {
-            client
-        };
+    }
+
+    /// 网关认的登录态：环境变量 Cookie，其次配置里的 `login.cookies`。
+    ///
+    /// 官方版写进配置的 `pci` / `pc` / `accountSessionToken` 网关不认（实测
+    /// 401 `AUTH_REQUIRED`），它的 Cookie 只存在官方版自己的 WebView 里。
+    fn cookie() -> Option<String> {
+        env_value(ENV_COOKIE).or_else(|| text_at(&saved_settings(), &["login", "cookies"]))
+    }
+
+    /// 登录态与取票参数，顺序与 GPUI 版一致：环境变量优先，其次配置。
+    fn credentials() -> Outcome<Credentials> {
+        report_login_results();
+        let saved = saved_settings();
+        let base = env_value(ENV_BASE_URL)
+            .or_else(|| text_at(&saved, &["settings", "realtimeServerBaseUrl"]))
+            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+        let token = env_value(ENV_TOKEN)
+            .or_else(|| text_at(&saved, &["accountSessionToken"]));
+        let client = ApiClient::with_auth(base, token, cookie())
+            .map_err(|error| format!("语音服务配置不可用: {error}"))?;
+        let device_id = text_at(&saved, &["deviceId"]).unwrap_or_default();
+        let (os_version, screen) = detect_platform();
+        let meta = RequestMeta::windows(&device_imei(&device_id), &os_version, &screen);
         Ok(Credentials {
             client,
             context: SignContext::from_env().map_err(|error| error.to_string())?,
-            meta: RequestMeta::windows_default(),
+            meta,
         })
+    }
+
+    /// 没有登录态就打开登录窗口。启动时调一次；之后的听写遇到 401 会再开。
+    /// `HEX_ENGINE=local` 切回本地模型时什么都不做。
+    pub(crate) fn ensure_login() {
+        if enabled() && cookie().is_none() {
+            open_login();
+        }
+    }
+
+    fn open_login() -> Login {
+        if login_window::login_open() {
+            return Login::AlreadyOpen;
+        }
+        let Ok(store) = SettingsStore::with_default_dir() else {
+            return Login::Unavailable("找不到配置目录".into());
+        };
+        let device_id = store
+            .load()
+            .map(|settings| settings.device_id)
+            .unwrap_or_default();
+        match login_window::start_login(store, device_id) {
+            Ok(()) => Login::Opened,
+            Err(error) => Login::Unavailable(error),
+        }
+    }
+
+    /// 把登录线程的结果记进日志：这个宿主没有登录界面去轮询它。
+    fn report_login_results() {
+        while let Some(result) = login_window::poll_result() {
+            let message = match result {
+                LoginResult::Success { message, .. } => message,
+                LoginResult::Failed(error) => format!("登录失败: {error}"),
+                LoginResult::Cancelled => "登录窗口被关掉，没有登录".to_string(),
+            };
+            tracing::info!(result = %message, "login window finished");
+        }
     }
 
     fn now_ms() -> i64 {
@@ -259,6 +338,26 @@ mod service {
         Ok(())
     }
 
+    /// 取票。登录态缺失或失效时打开登录窗口，错误里说清楚接下来做什么。
+    async fn ticket(credentials: &Credentials) -> Outcome<TicketResponse> {
+        match credentials
+            .client
+            .fetch_ticket(&credentials.context, &credentials.meta, now_ms())
+            .await
+        {
+            Ok(ticket) => Ok(ticket),
+            Err(BsError::Auth(_)) => {
+                let hint = match open_login() {
+                    Login::Opened => "登录窗口已打开，登录后再试一次".to_string(),
+                    Login::AlreadyOpen => "请先在登录窗口完成登录".to_string(),
+                    Login::Unavailable(error) => format!("登录窗口没能打开：{error}"),
+                };
+                Err(format!("需要登录有道账号：{hint}"))
+            }
+            Err(error) => Err(format!("取票失败: {error}")),
+        }
+    }
+
     /// 在长连接上开一句新的，连接不可用就关掉重连。第二个值表示是否复用。
     async fn begin(
         credentials: &Credentials,
@@ -273,11 +372,7 @@ mod service {
             }
             session.close().await;
         }
-        let ticket = credentials
-            .client
-            .fetch_ticket(&credentials.context, &credentials.meta, now_ms())
-            .await
-            .map_err(|error| format!("取票失败: {error}"))?;
+        let ticket = ticket(credentials).await?;
         let mut session = RealtimeSession::connect(ticket)
             .await
             .map_err(|error| format!("语音服务连接失败: {error}"))?;
@@ -322,6 +417,61 @@ mod service {
         }
     }
 
+    /// 没等到 `utterance.ready` 时给用户看的那句话。
+    fn not_ready(message: Option<String>) -> String {
+        message.map_or_else(
+            || "语音服务连接中断，请重试".into(),
+            |message| format!("语音服务错误: {message}"),
+        )
+    }
+
+    /// 润色结果为空时退回原始识别。
+    fn usable(polished: &str, transcript: &str) -> String {
+        if polished.trim().is_empty() {
+            transcript.trim().to_string()
+        } else {
+            polished.to_string()
+        }
+    }
+
+    /// 出错时，已经识别出原文就交原文，否则交错误。
+    fn raw_or(transcript: &str, error: impl FnOnce() -> String) -> Outcome<String> {
+        if transcript.trim().is_empty() {
+            Err(error())
+        } else {
+            Ok(transcript.trim().to_string())
+        }
+    }
+
+    /// 服务端一个事件是不是终态：是就给出结果，不是就返回 `None`
+    /// （`transcript` 顺手更新成最新的 `transcript.final`）。
+    fn terminal(event: ServerEvent, transcript: &mut String) -> Option<Outcome<String>> {
+        match event {
+            ServerEvent::TranscriptFinal { text, .. } => {
+                *transcript = text;
+                None
+            }
+            // 润色结果就是要贴出去的文字；没有就用原始识别。
+            ServerEvent::GenerationCompleted { result_text, .. } => {
+                Some(Ok(usable(&result_text, transcript)))
+            }
+            // 没听出内容；万一识别出了原文而润色说空，原文照交。
+            ServerEvent::GenerationFailed { code, .. } if code == "ASR_EMPTY_RESULT" => {
+                Some(Ok(usable("", transcript)))
+            }
+            // 润色失败、服务端报错：不丢已经识别出的原文。
+            ServerEvent::GenerationFailed { code, message, .. } => Some(raw_or(
+                transcript,
+                || format!("润色失败: {message} ({code})"),
+            )),
+            ServerEvent::Error { code, message, .. } => Some(raw_or(
+                transcript,
+                || format!("语音服务错误 {code}: {message}"),
+            )),
+            _ => None,
+        }
+    }
+
     /// 到 `deadline` 为止什么也不做；没有截止时间就一直等。
     async fn expire(deadline: Option<tokio::time::Instant>) {
         match deadline {
@@ -350,12 +500,7 @@ mod service {
         }
         match ready {
             Ok(Ready::Yes) => {}
-            Ok(Ready::No(message)) => {
-                return Err(message.map_or_else(
-                    || "语音服务连接中断，请重试".into(),
-                    |message| format!("语音服务错误: {message}"),
-                ));
-            }
+            Ok(Ready::No(message)) => return Err(not_ready(message)),
             Err(error) => return Err(error),
         }
 
@@ -410,45 +555,27 @@ mod service {
                 event = session.next_event() => {
                     let event = match event {
                         Ok(event) => event,
-                        Err(error) => break Err(error.to_string()),
+                        Err(error) => break raw_or(&transcript, || error.to_string()),
                     };
                     match event {
                         Some(ServerEvent::TranscriptPartial { full_text, .. }) => {
                             shared.set_partial(full_text);
                         }
-                        Some(ServerEvent::TranscriptFinal { text, .. }) => transcript = text,
-                        Some(ServerEvent::GenerationCompleted { result_text, .. }) => {
-                            // 润色结果就是要贴出去的文字；没有就用原始识别。
-                            break Ok(if result_text.trim().is_empty() {
-                                transcript.clone()
-                            } else {
-                                result_text
-                            });
+                        Some(event) => {
+                            if let Some(result) = terminal(event, &mut transcript) {
+                                break result;
+                            }
                         }
-                        Some(ServerEvent::GenerationFailed { code, .. }) if code == "ASR_EMPTY_RESULT" => {
-                            break Ok(String::new());
-                        }
-                        Some(ServerEvent::GenerationFailed { code, message, .. }) => {
-                            break Err(format!("润色失败: {message} ({code})"));
-                        }
-                        Some(ServerEvent::Error { code, message, .. }) => {
-                            break Err(format!("语音服务错误 {code}: {message}"));
-                        }
-                        Some(_) => {}
-                        None => break Err("语音服务连接中断，请重试".into()),
+                        None => break raw_or(&transcript, || "语音服务连接中断，请重试".into()),
                     }
                 }
                 _ = heartbeat.tick() => {
                     if session.ping().await.is_err() {
-                        break Err("语音服务连接中断，请重试".into());
+                        break raw_or(&transcript, || "语音服务连接中断，请重试".into());
                     }
                 }
                 _ = expire(deadline) => {
-                    break if transcript.trim().is_empty() {
-                        Err("语音服务没有及时返回结果，请重试".into())
-                    } else {
-                        Ok(transcript.clone())
-                    };
+                    break raw_or(&transcript, || "语音服务没有及时返回结果，请重试".into());
                 }
             }
         };
@@ -464,46 +591,78 @@ mod service {
         outcome
     }
 
-    /// 实时流没建成或中途断了时的兜底：新开一条连接，把整段录音补传。
-    async fn whole(clip: Vec<f32>, credentials: &Credentials) -> Outcome<Heard> {
-        let ticket = credentials
-            .client
-            .fetch_ticket(&credentials.context, &credentials.meta, now_ms())
-            .await
-            .map_err(|error| format!("取票失败: {error}"))?;
-        let mut session = RealtimeSession::connect(ticket)
-            .await
-            .map_err(|error| format!("语音服务连接失败: {error}"))?;
-        start(&mut session).await?;
-        // 没有实时音频可收：发端握在手里，等 ready 的循环就不会当成取消。
-        let (_keep, mut idle) = unbounded_channel::<Feed>();
-        let mut none = Vec::new();
-        match await_ready(&mut session, &mut idle, &mut none).await? {
-            Ready::Yes => {}
-            Ready::No(message) => {
-                return Err(message.map_or_else(
-                    || "语音服务连接中断，请重试".into(),
-                    |message| format!("语音服务错误: {message}"),
-                ));
+    /// `samples` 里能量最低的 20 ms 窗口的起点，按帧对齐。
+    fn quietest(samples: &[f32]) -> usize {
+        const WINDOW: usize = 16_000 / 50;
+        const HOP: usize = 16_000 / 100;
+        let mut best = 0;
+        let mut best_energy = f64::INFINITY;
+        let mut at = 0;
+        while at + WINDOW <= samples.len() {
+            let energy: f64 = samples[at..at + WINDOW]
+                .iter()
+                .map(|sample| f64::from(*sample) * f64::from(*sample))
+                .sum();
+            if energy < best_energy {
+                best_energy = energy;
+                best = at;
             }
+            at += HOP;
         }
+        best / FRAME_SAMPLES * FRAME_SAMPLES
+    }
 
+    /// 把整段录音切成每段不超过 `PIECE_SAMPLES` 的几段；下刀点落在段尾两秒里
+    /// 最安静的 20 ms 上，免得把一个字切成两半。
+    fn pieces(clip: &[f32]) -> Vec<&[f32]> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        while start < clip.len() {
+            let limit = (start + PIECE_SAMPLES).min(clip.len());
+            let end = if limit < clip.len() {
+                let from = limit.saturating_sub(CUT_WINDOW).max(start + PIECE_SAMPLES / 2);
+                from + quietest(&clip[from..limit])
+            } else {
+                limit
+            };
+            out.push(&clip[start..end]);
+            start = end;
+        }
+        out
+    }
+
+    /// 把各段文字接起来：上一段以标点收尾就直接接，否则补一个空格。
+    fn join(texts: &[String]) -> String {
+        let mut out = String::new();
+        for text in texts {
+            if !out.is_empty()
+                && !out
+                    .trim_end()
+                    .ends_with(|c: char| "。！？；…，、,.!?;:：”』」）)".contains(c))
+            {
+                out.push(' ');
+            }
+            out.push_str(text);
+        }
+        out
+    }
+
+    /// 按票据允许的领先量把一段音频发完，然后等服务端终态。
+    async fn send(session: &mut RealtimeSession, piece: &[f32]) -> Outcome<String> {
         let mut pcm = PcmFrames::default();
-        pcm.extend(&clip);
+        pcm.extend(piece);
         let mut frames = pcm.take_frames();
         if let Some(tail) = pcm.finish() {
             frames.push(tail);
         }
-        // 票据限制音频领先实时的量：先领先一段，其余按实时发。很长的录音
-        // 不至于让引擎线程等上整段时长，最多按 20 秒传完。
+        // 票据限制音频领先实时的量：先领先一段，其余按实时发。
         let reported = u64::from(session.ticket().audio_policy.max_audio_lead_ms);
-        let audio_ms = frames.len() as u64 * FRAME_MS;
-        let lead = if reported == 0 {
-            MAX_LEAD
+        let allowed = if reported == 0 {
+            MAX_LEAD_MS
         } else {
-            Duration::from_millis(reported).min(MAX_LEAD)
-        }
-        .max(Duration::from_millis(audio_ms.saturating_sub(20_000)));
+            reported.min(MAX_LEAD_MS)
+        };
+        let lead = Duration::from_millis(allowed.saturating_sub(LEAD_MARGIN_MS));
         let begun = tokio::time::Instant::now();
         for (index, frame) in frames.iter().enumerate() {
             let due = begun + Duration::from_millis(FRAME_MS * index as u64).saturating_sub(lead);
@@ -520,29 +679,73 @@ mod service {
 
         let deadline = tokio::time::Instant::now() + FINALIZE_TIMEOUT;
         let mut transcript = String::new();
-        let text = loop {
+        loop {
             match tokio::time::timeout_at(deadline, session.next_event()).await {
-                Ok(Ok(Some(ServerEvent::TranscriptFinal { text, .. }))) => transcript = text,
-                Ok(Ok(Some(ServerEvent::GenerationCompleted { result_text, .. }))) => {
-                    break Some(result_text);
+                Ok(Ok(Some(event))) => {
+                    if let Some(result) = terminal(event, &mut transcript) {
+                        return result;
+                    }
                 }
-                Ok(Ok(Some(ServerEvent::GenerationFailed { code, .. }))) if code == "ASR_EMPTY_RESULT" => {
-                    break None;
+                Ok(Ok(None)) => {
+                    return raw_or(&transcript, || "语音服务连接中断，请重试".into())
                 }
-                Ok(Ok(Some(ServerEvent::GenerationFailed { code, message, .. }))) => {
-                    return Err(format!("润色失败: {message} ({code})"));
+                Err(_) => {
+                    return raw_or(&transcript, || "语音服务没有及时返回结果，请重试".into())
                 }
-                Ok(Ok(Some(ServerEvent::Error { code, message, .. }))) => {
-                    return Err(format!("语音服务错误 {code}: {message}"));
-                }
-                Ok(Ok(Some(_))) => {}
-                Ok(Ok(None)) | Err(_) => break None,
                 Ok(Err(error)) => return Err(error.to_string()),
             }
+        }
+    }
+
+    /// 补传一段：能复用长连接就复用，发完等终态。出错或中断的连接关掉，
+    /// 下一段重新取票。
+    async fn upload(
+        piece: &[f32],
+        credentials: &Credentials,
+        warm: &mut Option<RealtimeSession>,
+    ) -> Outcome<String> {
+        let (mut session, reused) = begin(credentials, warm).await?;
+        // 没有实时音频可收：发端握在手里，等 ready 的循环就不会当成取消。
+        let (_keep, mut idle) = unbounded_channel::<Feed>();
+        let mut none = Vec::new();
+        let mut ready = await_ready(&mut session, &mut idle, &mut none).await;
+        if reused && !matches!(ready, Ok(Ready::Yes)) {
+            // 复用的连接在 ready 之前被收掉：换一条新连接再试一次。
+            session.close().await;
+            let (fresh, _) = begin(credentials, warm).await?;
+            session = fresh;
+            ready = await_ready(&mut session, &mut idle, &mut none).await;
+        }
+        let result = match ready {
+            Ok(Ready::Yes) => send(&mut session, piece).await,
+            Ok(Ready::No(message)) => Err(not_ready(message)),
+            Err(error) => Err(error),
         };
-        session.close().await;
-        let text = text.filter(|text| !text.trim().is_empty()).unwrap_or(transcript);
-        Ok(Heard::new(text, None))
+        if result.is_ok() && !session.is_closed() {
+            *warm = Some(session);
+        } else {
+            session.close().await;
+        }
+        result
+    }
+
+    /// 实时流没建成或中途断了时的兜底：把整段录音按句补传给网易。
+    ///
+    /// 票据限制音频领先实时的量，所以每句都是掐着实时发的：一段 20 秒的录音
+    /// 要传十几秒。更长的录音切段，每段各开一句。
+    async fn whole(clip: Vec<f32>, credentials: &Credentials) -> Outcome<Heard> {
+        let mut warm: Option<RealtimeSession> = None;
+        let mut texts: Vec<String> = Vec::new();
+        for piece in pieces(&clip) {
+            let text = upload(piece, credentials, &mut warm).await?;
+            if !text.trim().is_empty() {
+                texts.push(text.trim().to_string());
+            }
+        }
+        if let Some(session) = warm.take() {
+            session.close().await;
+        }
+        Ok(Heard::new(join(&texts), None))
     }
 
     /// 引擎线程持有的实时流，实现引擎的 `StreamFeed`：`feed` 只入队，
@@ -611,11 +814,9 @@ mod service {
         }
     }
 
-    /// 实时流没建成或中途断了时的兜底：把整段录音补传给网易。在引擎线程上阻塞。
-    pub(crate) fn transcribe_whole(
-        clip: &[f32],
-        cancel: &transcribe_cpp::CancelToken,
-    ) -> Outcome<Heard> {
+    /// 实时流没建成或中途断了时的兜底：把整段录音补传给网易。在引擎线程上阻塞，
+    /// `canceled` 为真就放弃。
+    pub(crate) fn transcribe_whole(clip: &[f32], canceled: &dyn Fn() -> bool) -> Outcome<Heard> {
         if clip.is_empty() {
             return Ok(Heard::from(String::new()));
         }
@@ -626,10 +827,14 @@ mod service {
                 reply,
             })
             .map_err(|_| "语音服务没有启动".to_string())?;
-        // 上传最多 20 秒，再留出等终态的时间。
-        let deadline = Instant::now() + FINALIZE_TIMEOUT + Duration::from_secs(50);
+        // 取票、按实时发送、再等终态都要时间：等待上限按录音时长放宽。
+        let clip_ms = clip.len() as u64 * 1_000 / 16_000;
+        let deadline = Instant::now()
+            + FINALIZE_TIMEOUT
+            + Duration::from_secs(60)
+            + Duration::from_millis(clip_ms);
         loop {
-            if cancel.is_cancelled() {
+            if canceled() {
                 return Err("transcription was abandoned".into());
             }
             match replies.recv_timeout(Duration::from_millis(100)) {
@@ -658,6 +863,8 @@ mod service {
         false
     }
 
+    pub(crate) fn ensure_login() {}
+
     pub(crate) struct NeteaseStream;
 
     impl NeteaseStream {
@@ -682,7 +889,7 @@ mod service {
 
     pub(crate) fn transcribe_whole(
         _clip: &[f32],
-        _cancel: &transcribe_cpp::CancelToken,
+        _canceled: &dyn Fn() -> bool,
     ) -> Outcome<Heard> {
         Err("the speech service is unavailable".into())
     }

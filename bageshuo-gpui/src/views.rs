@@ -136,10 +136,10 @@ pub fn sidebar(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(7.))
+            .gap(px(8.))
             .h(px(32.))
-            .child(icon("icons/logo-bee.svg", 24., t::brand_yellow()))
-            .child(t::label("网易叭哥说", 12.5, FontWeight::BOLD, t::ink())),
+            .child(gpui::img("logo.png").size(px(24.)).rounded(px(6.)))
+            .child(t::label("网易叭哥说", 13.0, FontWeight::BOLD, t::ink())),
     );
     col = col.child(div().h(px(14.)).w_full());
 

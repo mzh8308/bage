@@ -249,25 +249,31 @@ where
         .map(|s| s.chars().take(4_000).collect());
 
     // 优先复用预热的 WS 连接；若连接已失效则透明重建。
-    let (mut session, request_id) = match session_slot.take() {
+    let (mut session, request_id, mut reused_warm) = match session_slot.take() {
         Some(mut warm) if !warm.is_closed() => {
             warm.reset_utterance();
             match warm.start_utterance(payload.clone()).await {
                 Ok(request_id) => {
                     on_update(PipelineUpdate::Connected);
-                    (warm, request_id)
+                    (warm, request_id, true)
                 }
                 Err(_) => {
                     let _ = warm.close().await;
-                    connect_and_start(client, ctx, meta, payload, on_update).await?
+                    let (s, req) =
+                        connect_and_start(client, ctx, meta, payload.clone(), on_update).await?;
+                    (s, req, false)
                 }
             }
         }
         Some(warm) => {
             let _ = warm.close().await;
-            connect_and_start(client, ctx, meta, payload, on_update).await?
+            let (s, req) = connect_and_start(client, ctx, meta, payload.clone(), on_update).await?;
+            (s, req, false)
         }
-        None => connect_and_start(client, ctx, meta, payload, on_update).await?,
+        None => {
+            let (s, req) = connect_and_start(client, ctx, meta, payload.clone(), on_update).await?;
+            (s, req, false)
+        }
     };
     on_update(PipelineUpdate::Started { request_id });
 
@@ -365,9 +371,27 @@ where
                 }
             }
             event = session.next_event() => {
+                // 复用预热连接时，若在 utterance.ready 之前遇到旧连接关闭/报错（如 4001 空闲断开
+                // 或 UTTERANCE_ALREADY_ACTIVE），透明重建新连接并继续发送 pending_audio，对用户无感。
+                let needs_reconnect = reused_warm
+                    && !ready
+                    && matches!(
+                        &event,
+                        Err(_) | Ok(None) | Ok(Some(ServerEvent::Error { .. }))
+                    );
+                if needs_reconnect {
+                    let _ = session.close().await;
+                    let (fresh, req) =
+                        connect_and_start(client, ctx, meta, payload.clone(), on_update).await?;
+                    session = fresh;
+                    reused_warm = false;
+                    on_update(PipelineUpdate::Started { request_id: req });
+                    continue;
+                }
                 match event? {
                     Some(ServerEvent::Utterance { kind, .. }) if kind == "utterance.ready" => {
                         ready = true;
+                        reused_warm = false;
                         if !pending_audio.is_empty() {
                             session.send_audio_batch(&pending_audio).await?;
                             pending_audio.clear();
@@ -551,7 +575,8 @@ fn build_history_row(outcome: &DictationOutcome, config: &PipelineConfig) -> His
     HistoryRow {
         account: config.account.clone(),
         id,
-        sort_time: chrono::Utc::now().timestamp_millis(),
+        // 对齐原版 SQLite history.sort_time 的微秒时间戳（16 位），保证与原版记录排序一致。
+        sort_time: chrono::Utc::now().timestamp_micros(),
         mode: config.mode_label.clone(),
         characters: outcome.output.chars().count() as i64,
         duration_ms: Some(outcome.duration_ms),

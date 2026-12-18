@@ -247,13 +247,23 @@ pub struct HistoryEntry {
     pub audio_file: Option<String>,
 }
 
+/// 把 SQLite `history.sort_time` 归一化为毫秒时间戳。
+/// 原版使用 16 位微秒时间戳（如 `1797581498699000`），旧版/单测可能用 13 位毫秒。
+pub fn sort_time_to_millis(raw: i64) -> i64 {
+    if raw.abs() >= 100_000_000_000_000 {
+        raw / 1_000
+    } else {
+        raw
+    }
+}
+
 impl HistoryEntry {
     pub fn from_row(row: &HistoryRow) -> Self {
         let parsed = parse_item(&row.item);
         Self {
             account: row.account.clone(),
             id: row.id.clone(),
-            sort_time: row.sort_time,
+            sort_time: sort_time_to_millis(row.sort_time),
             display_mode: DisplayMode::from_mode(&row.mode),
             mode: row.mode.clone(),
             characters: row.characters,
@@ -293,7 +303,10 @@ pub fn group_by_day(entries: &[HistoryEntry]) -> Vec<(String, Vec<HistoryEntry>)
 /// 日期分组标签：今天 / 昨天 / `M月D日`（跨年补年份）。
 pub fn day_label(sort_time_ms: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
-    let Some(ts) = Local.timestamp_millis_opt(sort_time_ms).single() else {
+    let Some(ts) = Local
+        .timestamp_millis_opt(sort_time_to_millis(sort_time_ms))
+        .single()
+    else {
         return "未知时间".to_string();
     };
     let today = Local::now().date_naive();

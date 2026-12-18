@@ -27,6 +27,8 @@ pub const CONFIG_PATH: &str = "/api/v1/config";
 pub const TARGET_LANGUAGES_PATH: &str = "/api/v1/translation/target-languages";
 /// 周额度使用情况（Observed）。
 pub const USAGE_WEEKLY_PATH: &str = "/api/v1/usage/weekly";
+/// 使用情况总览（Observed）。
+pub const USAGE_OVERVIEW_PATH: &str = "/api/v1/usage/overview";
 /// 账户服务范围 / 云端历史开关等配置（Observed）。
 pub const PERSONALIZATION_PATH: &str = "/api/v1/personalization";
 /// 热词列表（Observed）。
@@ -208,6 +210,35 @@ impl ApiClient {
         now_ms: i64,
     ) -> Result<serde_json::Value> {
         self.signed_get(USAGE_WEEKLY_PATH, ctx, meta, now_ms).await
+    }
+
+    /// 拉取使用情况总览。
+    pub async fn fetch_usage_overview(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+    ) -> Result<serde_json::Value> {
+        self.signed_get(USAGE_OVERVIEW_PATH, ctx, meta, now_ms).await
+    }
+
+    /// 拉取云端热词列表（手动添加 + 自动识别）。
+    pub async fn fetch_hot_words(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+    ) -> Result<serde_json::Value> {
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!("{}{}", self.base_url, HOT_WORDS_PATH);
+        let builder = self
+            .http
+            .get(&url)
+            .query(&request.params)
+            .query(&[("page", "0"), ("limit", "200")])
+            .header(reqwest::header::ACCEPT, "application/json");
+        let body = self.send(self.apply_auth(builder), "热词接口").await?;
+        parse_envelope(&body)
     }
 
     async fn send(&self, builder: reqwest::RequestBuilder, what: &str) -> Result<String> {

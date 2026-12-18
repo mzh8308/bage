@@ -40,6 +40,8 @@ pub enum OverlayCommand {
 pub struct OverlayState {
     pub recorder: Recorder,
     pub action: HotkeyAction,
+    /// 当前翻译目标语言显示名（如「英语」）。
+    pub target_language_label: String,
     /// 是否显示实时转写（设置 `showLiveTranscript`）。
     pub show_partial: bool,
     /// 口述完成后是否展示结果卡（设置 `showDictationResult`）。
@@ -57,6 +59,7 @@ impl Default for OverlayState {
         Self {
             recorder: Recorder::default(),
             action: HotkeyAction::Polish,
+            target_language_label: "英语".to_string(),
             show_partial: false,
             show_dictation_result: false,
             show_translation_result: true,
@@ -66,23 +69,60 @@ impl Default for OverlayState {
     }
 }
 
-/// Windows 下把悬浮窗设为置顶、无任务栏图标、不抢夺前台输入焦点。
+/// Windows 下把悬浮窗设为纯无边框透明浮层：置顶、无任务栏图标、不抢夺前台焦点、
+/// 禁用 DWM 非客户区边框/圆角/阴影，彻底消除胶囊周围的矩形玻璃外框。
 pub fn configure_overlay_window(window: &mut Window) {
     #[cfg(windows)]
     {
         if let Some(hwnd) = crate::tray::hwnd_of(window) {
             unsafe {
+                use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-                    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                    WS_EX_TOPMOST,
+                    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+                    HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
                 };
+                // 移除标题栏与可调边框，只保留 WS_POPUP
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let frame_mask = (WS_CAPTION.0
+                    | WS_THICKFRAME.0
+                    | WS_BORDER.0
+                    | WS_DLGFRAME.0
+                    | WS_SYSMENU.0) as isize;
+                let clean_style = (style & !frame_mask) | (WS_POPUP.0 as isize);
+                let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style);
+
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                let next = ex
+                let next_ex = ex
                     | (WS_EX_TOPMOST.0 as isize)
                     | (WS_EX_TOOLWINDOW.0 as isize)
                     | (WS_EX_NOACTIVATE.0 as isize);
-                let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
+
+                // 禁用 DWM 非客户区渲染（阴影/玻璃边框）、Win11 自动圆角和窗口描边
+                let ncrp_disabled: u32 = 1; // DWMNCRP_DISABLED
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWINDOWATTRIBUTE(2), // DWMWA_NCRENDERING_POLICY
+                    &ncrp_disabled as *const u32 as *const core::ffi::c_void,
+                    core::mem::size_of::<u32>() as u32,
+                );
+                let corner_none: u32 = 1; // DWMWCP_DONOTROUND
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWINDOWATTRIBUTE(33), // DWMWA_WINDOW_CORNER_PREFERENCE
+                    &corner_none as *const u32 as *const core::ffi::c_void,
+                    core::mem::size_of::<u32>() as u32,
+                );
+                let border_none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWINDOWATTRIBUTE(34), // DWMWA_BORDER_COLOR
+                    &border_none as *const u32 as *const core::ffi::c_void,
+                    core::mem::size_of::<u32>() as u32,
+                );
+
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -90,7 +130,7 @@ pub fn configure_overlay_window(window: &mut Window) {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
         }
@@ -166,6 +206,7 @@ impl Render for OverlayView {
                 (
                     s.recorder.clone(),
                     s.action,
+                    s.target_language_label.clone(),
                     s.show_partial,
                     s.show_dictation_result,
                     s.show_translation_result,
@@ -176,6 +217,7 @@ impl Render for OverlayView {
                 (
                     Recorder::default(),
                     HotkeyAction::Polish,
+                    "英语".to_string(),
                     false,
                     false,
                     true,
@@ -185,6 +227,7 @@ impl Render for OverlayView {
         let (
             recorder,
             action,
+            target_language_label,
             show_partial,
             show_dictation_result,
             show_translation_result,
@@ -197,10 +240,12 @@ impl Render for OverlayView {
         let is_translate = action == HotkeyAction::Translate;
         let voice_active = active && !processing && recorder.audio_rms > 0.015;
 
-        // 决定胶囊上方是否需要弹出提示卡片（优先级：低音量提示 > 实时字幕 > 结果卡）。
+        // 决定胶囊上方是否需要弹出提示卡片（优先级：低音量提示 > 实时字幕 > 翻译目标语种 > 结果卡）。
         let show_quiet = recorder.should_show_quiet_tip();
         let show_live =
             active && !show_quiet && show_partial && !recorder.partial.trim().is_empty();
+        let show_translate_badge =
+            active && !processing && !show_quiet && !show_live && is_translate;
         let wants_result_card = !active
             && !failed
             && !recorder.final_text.trim().is_empty()
@@ -212,6 +257,8 @@ impl Render for OverlayView {
             Some(render_quiet_tip_card(cx))
         } else if show_live {
             Some(render_live_transcript_card(&recorder.partial))
+        } else if show_translate_badge {
+            Some(render_translate_target_badge(&target_language_label))
         } else if wants_result_card {
             let title = if is_translate {
                 "以下是本次翻译的内容"
@@ -259,22 +306,21 @@ impl Render for OverlayView {
                         .path("icons/info.svg")
                         .size(px(15.))
                         .flex_none()
-                        .text_color(rgba(0xff9188ff)),
+                        .text_color(rgba(0x78b5ffff)),
                 )
                 .child(
-                    t::label(err.clone(), 12.5, FontWeight::MEDIUM, rgba(0xffd0ccff))
-                        .truncate()
-                        .flex_1()
-                        .min_w(px(0.)),
+                    t::label(
+                        clean_error_message(err),
+                        12.5,
+                        FontWeight::MEDIUM,
+                        rgba(0xd8e9ffff),
+                    )
+                    .truncate()
+                    .flex_1()
+                    .min_w(px(0.)),
                 )
                 .into_any_element()
         } else if active && processing {
-            let dots = match (elapsed_ms / 320) % 4 {
-                0 => "",
-                1 => ".",
-                2 => "..",
-                _ => "...",
-            };
             let accent = if is_translate {
                 rgba(0xe5fbd5ff)
             } else {
@@ -285,19 +331,11 @@ impl Render for OverlayView {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(6.))
-                .child(thinking_dots(elapsed_ms, is_translate))
-                .child(t::label(
-                    format!("思考中{dots}"),
-                    13.0,
-                    FontWeight::MEDIUM,
-                    accent,
-                ))
+                .child(t::label("处理中", 13.5, FontWeight::MEDIUM, accent))
                 .into_any_element()
         } else if active {
             let prompt = match action {
-                HotkeyAction::Polish => "直接说",
-                HotkeyAction::Translate => "翻译中",
+                HotkeyAction::Polish | HotkeyAction::Translate => "直接说",
                 HotkeyAction::Ask => "请提问",
             };
             div()
@@ -315,22 +353,30 @@ impl Render for OverlayView {
             } else {
                 rgba(0xd8e9ffff)
             };
-            let label = if recorder.copied {
-                "已复制"
-            } else if wants_result_card {
-                "点击复制"
-            } else if !recorder.final_text.trim().is_empty() {
-                "已完成"
+            let check_color = if is_translate {
+                rgba(0xb9ff7dff)
             } else {
-                "已取消"
+                rgba(0x78b5ffff)
             };
-            div()
+            let (prefix, label) = if recorder.copied {
+                (Some("✓"), "已复制")
+            } else if wants_result_card {
+                (None, "点击复制")
+            } else if !recorder.final_text.trim().is_empty() {
+                (Some("✓"), "已完成")
+            } else {
+                (None, "已取消")
+            };
+            let mut row = div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(7.))
-                .child(t::label(label, 13.0, FontWeight::MEDIUM, accent))
+                .gap(px(6.));
+            if let Some(sym) = prefix {
+                row = row.child(t::label(sym, 13.5, FontWeight::BOLD, check_color));
+            }
+            row.child(t::label(label, 13.0, FontWeight::MEDIUM, accent))
                 .into_any_element()
         };
 
@@ -401,21 +447,51 @@ fn waveform_bars(rms: f32, elapsed_ms: u64, is_translate: bool) -> impl IntoElem
     row
 }
 
-/// 整理/思考阶段的三点呼吸指示。
-fn thinking_dots(elapsed_ms: u64, is_translate: bool) -> impl IntoElement {
-    let active_idx = ((elapsed_ms / 240) % 3) as usize;
-    let hi = if is_translate {
-        rgba(0xb9ff7dff)
-    } else {
-        rgba(0x67ceffff)
-    };
-    let lo = rgba(0xffffff44);
-    let mut row = div().flex().flex_row().items_center().gap(px(4.));
-    for i in 0..3 {
-        let color = if i == active_idx { hi } else { lo };
-        row = row.child(div().size(px(5.)).rounded_full().bg(color));
+/// 翻译模式上方「翻译为 [英语]」深色小胶囊（对齐原版 `.translationTarget`）。
+fn render_translate_target_badge(lang_label: &str) -> gpui::AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .h(px(34.))
+        .pl(px(14.))
+        .pr(px(10.))
+        .rounded(px(12.))
+        .bg(rgba(0x0b0c0deb))
+        .border_1()
+        .border_color(rgba(0x3b3c40ff))
+        .child(t::label("翻译为", 12.0, FontWeight::MEDIUM, rgba(0xd2d3d6ff)))
+        .child(
+            div()
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .bg(rgba(0x26282dff))
+                .child(t::label(
+                    lang_label.to_string(),
+                    12.0,
+                    FontWeight::MEDIUM,
+                    rgba(0xf2f4f8ff),
+                )),
+        )
+        .into_any_element()
+}
+
+/// 去掉底层错误前缀（如「协议错误: 服务端错误 CODE: 」），让胶囊文案简洁易读。
+fn clean_error_message(raw: &str) -> String {
+    let s = raw.trim();
+    if s.contains("未收到任何转写文本") || s.contains("ASR_EMPTY_RESULT") {
+        return "没有识别到有效语音，请重新录音。".to_string();
     }
-    row
+    let s = s.strip_prefix("协议错误: ").unwrap_or(s);
+    let s = s.strip_prefix("音频错误: ").unwrap_or(s);
+    if let Some(rest) = s.strip_prefix("服务端错误 ") {
+        if let Some((_, msg)) = rest.split_once(": ") {
+            return msg.trim().to_string();
+        }
+    }
+    s.to_string()
 }
 
 /// 原版同款「声音有点轻」深色提示卡。

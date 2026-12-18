@@ -46,12 +46,12 @@ impl LoginState {
         self.logged_in || !self.account.trim().is_empty()
     }
 
-    /// 展示名：昵称优先，其次账号，再兜底本地用户。
+    /// 展示名：昵称优先，其次账号（11 位手机号自动脱敏为 `130******12`），再兜底本地用户。
     pub fn display_name(&self) -> String {
         for name in [&self.nickname, &self.account] {
             let name = name.trim();
             if !name.is_empty() {
-                return name.to_string();
+                return mask_phone(name);
             }
         }
         "本地用户".to_string()
@@ -99,6 +99,16 @@ impl LoginState {
             obj.remove("accountSessionToken");
         }
         store.save_raw_json(&root)
+    }
+}
+
+/// 11 位纯数字手机号脱敏为 `138******12`（对齐原版侧栏展示）。
+pub fn mask_phone(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    if bytes.len() == 11 && bytes.iter().all(|b| b.is_ascii_digit()) {
+        format!("{}******{}", &raw[..3], &raw[9..])
+    } else {
+        raw.to_string()
     }
 }
 

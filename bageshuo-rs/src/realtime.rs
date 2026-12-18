@@ -152,6 +152,53 @@ impl RealtimeSession {
             .map_err(|e| BsError::Protocol(format!("ping 发送失败: {}", e)))
     }
 
+    /// 在一次话语完成后排空服务端尾包（`audio.stored` / `utterance.completed`），
+    /// 避免下一句立刻复用连接时触发 `UTTERANCE_ALREADY_ACTIVE`。
+    /// 返回 `true` 表示连接确认已回到空闲可复用状态，`false` 表示连接已关闭或异常。
+    pub async fn drain_until_idle(&mut self, max_wait: std::time::Duration) -> bool {
+        if self.closed {
+            return false;
+        }
+        let deadline = tokio::time::Instant::now() + max_wait;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return !self.closed;
+            }
+            match tokio::time::timeout(deadline - now, self.next_event()).await {
+                Ok(Ok(Some(ServerEvent::Utterance { kind, .. })))
+                    if kind == "utterance.completed"
+                        || kind == "utterance.cancelled"
+                        || kind == "utterance.failed" =>
+                {
+                    return !self.closed;
+                }
+                Ok(Ok(Some(_))) => continue,
+                Ok(Ok(None)) | Ok(Err(_)) => return false,
+                Err(_) => return !self.closed,
+            }
+        }
+    }
+
+    /// 空闲保活：发送应用层 `ping` 并短暂排空回包，及时发现服务端 4001 空闲断开。
+    pub async fn keepalive_ping(&mut self) -> bool {
+        if self.closed || self.ping().await.is_err() {
+            return false;
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return !self.closed;
+            }
+            match tokio::time::timeout(deadline - now, self.next_event()).await {
+                Ok(Ok(Some(_))) => continue,
+                Ok(Ok(None)) | Ok(Err(_)) => return false,
+                Err(_) => return !self.closed,
+            }
+        }
+    }
+
     /// 读取下一帧；连接正常关闭返回 `Ok(None)`。
     pub async fn next_event(&mut self) -> Result<Option<ServerEvent>> {
         loop {

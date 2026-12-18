@@ -326,6 +326,10 @@ impl Root {
                 self.schedule_overlay_close(close_delay, cx);
                 cx.notify();
             }
+            UiEvent::CloudSynced(data) => {
+                self.model.apply_cloud_sync(data);
+                cx.notify();
+            }
         }
     }
 
@@ -382,6 +386,7 @@ impl Root {
         if let Ok(mut state) = self.overlay_state.lock() {
             let s = &self.model.settings.settings;
             state.recorder = self.model.recorder.clone();
+            state.target_language_label = target_language_display(&s.target_language).to_string();
             state.show_partial = s.show_live_transcript;
             state.show_dictation_result = s.show_dictation_result;
             state.show_translation_result = s.show_translation_result;
@@ -534,6 +539,20 @@ impl Render for Root {
             .size_full()
             .bg(theme::canvas())
             .child(overlay)
+    }
+}
+
+fn target_language_display(code: &str) -> &str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "" | "en" | "english" => "英语",
+        "zh" | "zh-cn" | "zh-hans" => "中文",
+        "ja" | "jp" | "japanese" => "日语",
+        "ko" | "kr" | "korean" => "韩语",
+        "fr" | "french" => "法语",
+        "de" | "german" => "德语",
+        "es" | "spanish" => "西班牙语",
+        "ru" | "russian" => "俄语",
+        other => other,
     }
 }
 

@@ -269,6 +269,11 @@ pub struct AppModel {
     /// 是否已从原版配置读到登录态。
     pub logged_in: bool,
     pub week_characters: i64,
+    /// 云端同步回来的本周字数（取与本地统计的较大值，保证云端多端字数一致）。
+    pub cloud_week_characters: Option<i64>,
+    /// 云端同步回来的热词（手动添加 / 自动识别）。
+    pub cloud_manual_words: Vec<String>,
+    pub cloud_auto_words: Vec<String>,
     pub search_active: bool,
     pub search_query: String,
     /// 清空历史的二次确认（点击 ⋮ 第一次置位，第二次执行）。
@@ -305,6 +310,9 @@ impl AppModel {
             avatar_initial: "本".to_string(),
             logged_in: false,
             week_characters: 0,
+            cloud_week_characters: None,
+            cloud_manual_words: Vec::new(),
+            cloud_auto_words: Vec::new(),
             search_active: false,
             search_query: String::new(),
             confirm_clear: false,
@@ -457,7 +465,31 @@ impl AppModel {
                 self.load_error = Some(format!("读取历史失败：{err}"));
             }
         }
-        self.week_characters = week_characters(&self.entries);
+        self.week_characters = week_characters(&self.entries)
+            .max(self.cloud_week_characters.unwrap_or(0));
+    }
+
+    /// 合并云端同步回来的本周字数与热词词典。
+    pub fn apply_cloud_sync(&mut self, data: crate::runtime::CloudSyncData) {
+        if let Some(cloud_chars) = data.weekly_characters {
+            self.cloud_week_characters = Some(cloud_chars);
+            self.week_characters = self.week_characters.max(cloud_chars);
+        }
+        if !data.hot_words.is_empty() {
+            let mut manual = Vec::new();
+            let mut auto = Vec::new();
+            for item in data.hot_words {
+                if item.is_auto {
+                    if !auto.iter().any(|w| w == &item.word) {
+                        auto.push(item.word);
+                    }
+                } else if !manual.iter().any(|w| w == &item.word) {
+                    manual.push(item.word);
+                }
+            }
+            self.cloud_manual_words = manual;
+            self.cloud_auto_words = auto;
+        }
     }
 
     /// 历史表按 account 分区：优先用库中真实存在的账号，其次本地账号。
@@ -587,13 +619,41 @@ impl AppModel {
             .collect()
     }
 
-    /// 词典筛选 + 搜索后的条目：原版分「手动添加 / 自动识别」，本地统一视为手动添加。
+    /// 词典筛选 + 搜索后的条目：合并本地 `bookedWords` 与云端热词（手动添加 + 自动识别）。
     pub fn visible_words(&self) -> Vec<String> {
         let query = self.active_search_query().to_lowercase();
-        let all = match self.vocab_filter {
-            VocabFilter::All | VocabFilter::Manual => self.words(),
-            VocabFilter::Auto => Vec::new(),
+        let mut all = Vec::new();
+        let mut push_unique = |w: &str| {
+            if !all.iter().any(|x: &String| x == w) {
+                all.push(w.to_string());
+            }
         };
+        match self.vocab_filter {
+            VocabFilter::All => {
+                for w in &self.cloud_manual_words {
+                    push_unique(w);
+                }
+                for w in &self.cloud_auto_words {
+                    push_unique(w);
+                }
+                for w in self.words() {
+                    push_unique(&w);
+                }
+            }
+            VocabFilter::Manual => {
+                for w in &self.cloud_manual_words {
+                    push_unique(w);
+                }
+                for w in self.words() {
+                    push_unique(&w);
+                }
+            }
+            VocabFilter::Auto => {
+                for w in &self.cloud_auto_words {
+                    push_unique(w);
+                }
+            }
+        }
         all.into_iter()
             .filter(|w| query.is_empty() || w.to_lowercase().contains(&query))
             .collect()
@@ -835,6 +895,9 @@ mod tests {
             avatar_initial: "测".into(),
             logged_in: false,
             week_characters: 0,
+            cloud_week_characters: None,
+            cloud_manual_words: Vec::new(),
+            cloud_auto_words: Vec::new(),
             search_active: false,
             search_query: String::new(),
             confirm_clear: false,

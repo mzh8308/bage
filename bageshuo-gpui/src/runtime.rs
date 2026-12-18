@@ -18,6 +18,20 @@ use bageshuo_rs::protocol::ws::Operation;
 use bageshuo_rs::realtime::RealtimeSession;
 use bageshuo_rs::store::HistoryStore;
 
+/// 云端同步回来的单条热词。
+#[derive(Debug, Clone)]
+pub struct CloudHotWord {
+    pub word: String,
+    pub is_auto: bool,
+}
+
+/// 启动或登录后从云端同步的账号数据（本周字数 + 云端热词）。
+#[derive(Debug, Clone, Default)]
+pub struct CloudSyncData {
+    pub weekly_characters: Option<i64>,
+    pub hot_words: Vec<CloudHotWord>,
+}
+
 /// 后台推送给 UI 的事件。
 #[derive(Debug)]
 pub enum UiEvent {
@@ -30,6 +44,8 @@ pub enum UiEvent {
         output: Option<String>,
         error: Option<String>,
     },
+    /// 云端信息同步完成（本周字数、热词词典）。
+    CloudSynced(CloudSyncData),
 }
 
 /// 正在进行的会话控制句柄。
@@ -173,6 +189,7 @@ impl Runtime {
         // 同时复用并保活 WebSocket 长连接（预热 + 15s 心跳），省去每次按键取票与握手耗时。
         let (job_tx, job_rx) = mpsc::channel::<Job>();
         let warmup_settings = settings_store.clone();
+        let sync_ui_tx = events_tx.clone();
         let worker = std::thread::Builder::new()
             .name("bageshuo-dictation".into())
             .spawn(move || {
@@ -195,8 +212,13 @@ impl Runtime {
                     }
                 };
                 let mut state = WorkerState::default();
-                // 启动时静默预热一条 WS 长连接（仅当已登录/有凭据时），加速首次听写。
-                rt.block_on(prewarm_session(&warmup_settings, &mut state));
+                // 启动时静默预热一条 WS 长连接，并同步云端周字数与热词（仅在已登录时执行）。
+                rt.block_on(async {
+                    if let Some(data) = sync_cloud_data(&warmup_settings, &mut state).await {
+                        let _ = sync_ui_tx.send(UiEvent::CloudSynced(data));
+                    }
+                    prewarm_session(&warmup_settings, &mut state).await;
+                });
                 loop {
                     match job_rx.recv_timeout(Duration::from_secs(15)) {
                         Ok(job) => {
@@ -209,11 +231,21 @@ impl Runtime {
                                 job.ui_update.clone(),
                             ));
                             finish_job(&job, outcome);
+                            // 通知 UI 完成后，在后台排空服务端 audio.stored / utterance.completed 尾包，
+                            // 确保下一句复用该 WS 时不会遇到 UTTERANCE_ALREADY_ACTIVE。
+                            if let Some(session) = state.session.as_mut() {
+                                let clean = rt
+                                    .block_on(session.drain_until_idle(Duration::from_millis(800)));
+                                if !clean {
+                                    state.session = None;
+                                    rt.block_on(prewarm_session(&job.settings_store, &mut state));
+                                }
+                            }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            // 空闲期间给已预热的 WS 发应用层心跳保活；若已断开则清理，下次按需重连。
+                            // 空闲期间发送 ping 并检查服务端是否已 4001 断开；断开则清理。
                             if let Some(session) = state.session.as_mut() {
-                                let ok = rt.block_on(session.ping()).is_ok();
+                                let ok = rt.block_on(session.keepalive_ping());
                                 if !ok {
                                     state.session = None;
                                 }
@@ -401,6 +433,106 @@ async fn prewarm_session(settings_store: &SettingsStore, state: &mut WorkerState
             state.session = Some(session);
         }
     }
+}
+
+/// 从云端拉取本周输入字数与云端热词（手动 + 自动），静默容错。
+async fn sync_cloud_data(
+    settings_store: &SettingsStore,
+    state: &mut WorkerState,
+) -> Option<CloudSyncData> {
+    let settings_v2 = settings_store
+        .load()
+        .map(|s| s.sanitized())
+        .unwrap_or_default();
+    let (base_url, token) = resolve_api_config(
+        &settings_v2,
+        std::env::var(ENV_BASE_URL).ok(),
+        std::env::var(ENV_TOKEN).ok(),
+    );
+    let cookie = std::env::var(ENV_COOKIE)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| AccountSession::load_cookies(settings_store));
+    if token.is_none() && cookie.is_none() {
+        return None;
+    }
+    let client = state.client_for(base_url, token, cookie).ok()?;
+    let ctx = SignContext::from_env().ok()?;
+    let (os_version, screen) = detect_platform();
+    let imei = device_imei(&settings_v2.device_id);
+    let meta = RequestMeta::windows(&imei, &os_version, &screen);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let mut data = CloudSyncData::default();
+    if let Ok(weekly) = client.fetch_weekly_usage(&ctx, &meta, now_ms).await {
+        data.weekly_characters = extract_weekly_characters(&weekly);
+    }
+    if let Ok(hw) = client.fetch_hot_words(&ctx, &meta, now_ms).await {
+        data.hot_words = extract_hot_words(&hw);
+    }
+    if data.weekly_characters.is_some() || !data.hot_words.is_empty() {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+fn extract_weekly_characters(v: &serde_json::Value) -> Option<i64> {
+    for key in [
+        "usedChars",
+        "weeklyCharacters",
+        "usedCharacters",
+        "characters",
+        "totalChars",
+        "weekChars",
+    ] {
+        if let Some(n) = v.get(key).and_then(|x| x.as_i64()) {
+            return Some(n);
+        }
+    }
+    if let Some(usage) = v.get("usage") {
+        return extract_weekly_characters(usage);
+    }
+    None
+}
+
+fn extract_hot_words(v: &serde_json::Value) -> Vec<CloudHotWord> {
+    let arr = v
+        .as_array()
+        .or_else(|| v.get("items").and_then(|x| x.as_array()))
+        .or_else(|| v.get("list").and_then(|x| x.as_array()))
+        .or_else(|| v.get("hotWords").and_then(|x| x.as_array()))
+        .or_else(|| v.get("records").and_then(|x| x.as_array()));
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let word = item
+            .get("word")
+            .or_else(|| item.get("text"))
+            .or_else(|| item.get("name"))
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(word) = word else {
+            continue;
+        };
+        let source = item
+            .get("source")
+            .or_else(|| item.get("origin"))
+            .or_else(|| item.get("addType"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_auto = source.contains("auto") || source.contains("suggest");
+        out.push(CloudHotWord {
+            word: word.to_string(),
+            is_auto,
+        });
+    }
+    out
 }
 
 struct CachedClient {

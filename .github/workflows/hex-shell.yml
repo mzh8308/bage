@@ -80,9 +80,9 @@ jobs:
         shell: pwsh
         run: |
           $sw = [Diagnostics.Stopwatch]::StartNew()
-          # 补丁新增了依赖，Cargo.lock 先让 cargo 自己补全；生成的锁文件随产物带回，
-          # 回填到 hex-shell/overlay/Cargo.lock 之后改回 --locked。
-          cargo build --release
+          # 依赖全部锁在 hex-shell/overlay/Cargo.lock 里（随上游提交号一起钉死）。
+          # 改了补丁里的依赖时，先去掉 --locked 跑一次，把产物里的锁文件回填再提交。
+          cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
           $sw.Stop()
           $exe = Get-Item target\release\hex.exe
@@ -97,8 +97,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hex-windows-x86_64
-          path: |
-            target/release/hex.exe
-            Cargo.lock
+          path: target/release/hex.exe
           if-no-files-found: error
           retention-days: 14

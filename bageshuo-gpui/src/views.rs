@@ -546,6 +546,7 @@ fn search_box(model: &AppModel, cx: &mut Context<Root>) -> impl IntoElement {
 
 // ---------------------------------------------------------------- 首页
 
+#[allow(clippy::too_many_arguments)]
 fn mode_row(
     id: &'static str,
     action: HotkeyAction,

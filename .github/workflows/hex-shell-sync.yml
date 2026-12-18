@@ -122,11 +122,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run hex-shell.yml --ref hex-shell -f hex_ref="${{ steps.up.outputs.head }}"
 
+      # GitHub 的海外 runner 不一定连得上 youdao 的 CDN；这一步只是顺带核对，连不上不算失败。
       - name: Check NetEase 叭哥说 feed
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          curl -sS --max-time 30 "https://codown.youdao.com/bageshuo/latest-windows.json" -o "$RUNNER_TEMP/netease.json"
+          if ! curl -sS --connect-timeout 8 --max-time 20 --retry 1 "https://codown.youdao.com/bageshuo/latest-windows.json" -o "$RUNNER_TEMP/netease.json"; then
+            echo "网易官方更新源从 GitHub runner 连不上（超时），跳过核对。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           python3 - <<'PY'
           import json, os
           d = json.load(open(os.environ["RUNNER_TEMP"] + "/netease.json", encoding="utf-8"))

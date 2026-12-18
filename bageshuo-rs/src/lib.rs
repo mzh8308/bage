@@ -17,14 +17,17 @@
 pub mod account;
 pub mod api;
 pub mod app;
+#[cfg(feature = "capture")]
 pub mod audio;
 pub mod auth;
+#[cfg(feature = "clipboard")]
 pub mod clipboard;
 pub mod config;
 pub mod error;
 pub mod history;
 pub mod hotkey;
 pub mod ipc;
+#[cfg(all(feature = "capture", feature = "clipboard"))]
 pub mod pipeline;
 pub mod protocol;
 pub mod realtime;

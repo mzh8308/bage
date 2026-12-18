@@ -27,6 +27,7 @@ mod service {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use bageshuo_rs::api::client::ApiClient;
+    use bageshuo_rs::config::SettingsStore;
     use bageshuo_rs::protocol::ticket::{RequestMeta, SignContext};
     use bageshuo_rs::protocol::ws::{AUDIO_FRAME_BYTES, Operation, ServerEvent, StartPayload};
     use bageshuo_rs::realtime::RealtimeSession;
@@ -151,9 +152,40 @@ mod service {
         meta: RequestMeta,
     }
 
+    /// 登录态：环境变量优先；没有就读本机已有的叭哥说登录态（与原版、GPUI 版共用
+    /// `%APPDATA%\com.bageshuo` 里的配置）。
     fn credentials() -> Outcome<Credentials> {
+        let client =
+            ApiClient::from_env().map_err(|error| format!("语音服务配置不可用: {error}"))?;
+        let saved = SettingsStore::with_default_dir()
+            .ok()
+            .map(|store| store.load_raw_json());
+        let text = |path: &[&str]| {
+            saved.as_ref().and_then(|root| {
+                let mut value = root;
+                for key in path {
+                    value = value.get(*key)?;
+                }
+                value.as_str()
+            })
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+        };
+        let cookie = (!client.has_cookie())
+            .then(|| text(&["login", "cookies"]))
+            .flatten();
+        let token = (!client.has_token())
+            .then(|| text(&["accountSessionToken"]))
+            .flatten();
+        let client = if cookie.is_some() || token.is_some() {
+            ApiClient::with_auth(client.base_url(), token, cookie)
+                .map_err(|error| format!("语音服务配置不可用: {error}"))?
+        } else {
+            client
+        };
         Ok(Credentials {
-            client: ApiClient::from_env().map_err(|error| format!("语音服务配置不可用: {error}"))?,
+            client,
             context: SignContext::from_env().map_err(|error| error.to_string())?,
             meta: RequestMeta::windows_default(),
         })

@@ -1,0 +1,3 @@
+# 补丁和覆盖文件要逐字节进 CI：CRLF 转换会让 git apply 失败，或把 CR 带进源码。
+hex-shell/patches/*.patch -text
+hex-shell/overlay/** -text

@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 460f212..a84f998 100644
+index 460f212..f2ce13c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -15,7 +15,7 @@ repository = "https://github.com/anomalyco/hex"
@@ -11,12 +11,13 @@ index 460f212..a84f998 100644
  
  [[test]]
  name = "keyboard_layout"
-@@ -192,6 +192,8 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
+@@ -192,6 +192,9 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
  
  [target.'cfg(target_os = "windows")'.dependencies]
  arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
 +# 网易实时语音内核（取票签名、WS 协议、会话），源码来自同仓库检出的 bage/。
-+bageshuo-rs = { path = "bage/bageshuo-rs" }
++# 不带音频采集与剪贴板：Hex 自己录音和粘贴，且两边的 cpal 版本不能共存。
++bageshuo-rs = { path = "bage/bageshuo-rs", default-features = false }
  # The Schannel connector `net::tls12` builds; the same crate and version ureq
  # already uses for TLS, so nothing new is compiled.
  native-tls = { version = "0.2.18", default-features = false }

@@ -162,7 +162,7 @@ index 27e267c..7752f30 100644
      let (title, rows) = if tutorial_done(ui) {
          (tr("Agents"), done_rows(ui, p))
 diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
-index 2f318f8..13cbb35 100644
+index 2f318f8..5b57c3f 100644
 --- a/src/rune_ui/general.rs
 +++ b/src/rune_ui/general.rs
 @@ -28,6 +28,7 @@ use crate::desktop::onboarding::PermissionKind;
@@ -173,16 +173,30 @@ index 2f318f8..13cbb35 100644
  mod model_switch;
  pub(in crate::rune_ui) mod my_languages;
  mod page;
-@@ -147,6 +148,9 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -147,6 +148,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
              rows.push(row.into());
          }
      }
-+    if crate::transcription::engine::netease::ui_enabled() {
-+        return netease_account::rows(ui, p, rows);
-+    }
++    if crate::transcription::engine::netease::ui_enabled() { return netease_account::rows(ui, p, rows); }
      rows.push(language_row(ui, p, layer).into());
      rows.extend(chinese::rows(ui, p, layer));
      rows.extend(my_languages::rows(ui, p, layer));
+@@ -749,6 +751,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+     let vocabulary_note = vocabulary_note
+         .as_deref()
+         .or(v2.then(|| tr("Names and terms Hex should spell your way")));
++    if !crate::transcription::engine::netease::ui_enabled() {
+     rows.push(
+         icon_row(
+             p,
+@@ -767,6 +770,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+         )
+         .into(),
+     );
++    }
+     // Labs › Switch model with keyboard language: its mappings, while on,
+     // under a row naming the lab, as Calendars heads the meetings under it.
+     if ui.platform.caps.keyboard_model_switching {
 @@ -832,7 +836,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
      }
      // macOS runs its models on Metal or Apple's speech engine.
@@ -275,7 +289,7 @@ index 2d4ee79..10a6a55 100644
      // and any rewrite, before the transformations below.
      if ui.settings.labs.dictation_style {
 diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
-index c5c663c..2591bdc 100644
+index c5c663c..ae7f78a 100644
 --- a/src/rune_ui/sidebar.rs
 +++ b/src/rune_ui/sidebar.rs
 @@ -367,12 +367,18 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
@@ -303,6 +317,27 @@ index c5c663c..2591bdc 100644
      let nav = lists::source_list(col().key("nav"))
          .children(
              labs::main_panes(ui)
+@@ -665,7 +671,9 @@ const OPENCODE_URL: &str = "https://opencode.ai";
+ /// processing off does not show it at all. Labs › New settings window sets
+ /// the whole line alike.
+ fn built_with_opencode(p: Paint) -> Option<El> {
+-    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
++    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing)
++        || crate::transcription::engine::netease::ui_enabled()
++    {
+         return None;
+     }
+     let c = &p.k.c;
+@@ -724,7 +732,8 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
+ 
+ /// Published releases can link to their notes; test builds keep their badge.
+ fn version_line(ui: &Ui, p: Paint, version: El) -> El {
+-    if let Some(url) = release_notes_url(ui) {
++    // 网易版：发行说明链到上游 anoma.ly，不显示。
++    if let Some(url) = release_notes_url(ui).filter(|_| !crate::transcription::engine::netease::ui_enabled()) {
+         return version
+             .key("release-notes")
+             .role("link")
 diff --git a/src/windows/app.rs b/src/windows/app.rs
 index 552e868..b7554d3 100644
 --- a/src/windows/app.rs

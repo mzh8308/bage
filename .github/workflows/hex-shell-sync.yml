@@ -1,7 +1,7 @@
 name: Hex shell sync
 
 # 同步上游 anomalyco/hex 与网易叭哥说官方更新源：
-#  1. 取上游 dev 最新提交；与本仓 pin（hex-shell.yml 的 HEX_REF_DEFAULT）相同就到此为止。
+#  1. 取上游 dev 最新提交；与本仓 pin（hex-shell/upstream-ref.txt）相同就到此为止。
 #  2. 有变化：下载该提交源码，铺上 hex-shell/overlay，再对 hex-shell/patches/*.patch 做
 #     git apply --check。冲突就红、不更新 pin；干净就改 pin 并触发一次 hex-shell 构建。
 #  3. 顺带核对网易官方更新源 latest-windows.json 相对 hex-shell/netease-baseline.json
@@ -31,8 +31,6 @@ on:
 permissions:
   contents: write
   actions: write
-  # bump pin 会改 .github/workflows/hex-shell.yml，GITHUB_TOKEN 需要这个权限
-  workflows: write
 
 concurrency:
   group: hex-shell-sync
@@ -53,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pinned=$(grep -oE 'HEX_REF_DEFAULT: [0-9a-f]{40}' .github/workflows/hex-shell.yml | head -1 | awk '{print $2}')
+          pinned=$(tr -d '[:space:]' < hex-shell/upstream-ref.txt)
           want="${{ inputs.upstream_ref }}"
           if [ -z "$want" ]; then
             want=$(git ls-remote https://github.com/anomalyco/hex.git refs/heads/dev | cut -f1)
@@ -68,7 +66,7 @@ jobs:
           echo "head=$want" >> "$GITHUB_OUTPUT"
           echo "pinned=$pinned head=$want"
           if [ "$want" = "$pinned" ]; then
-            echo "上游 Hex 已是最新 pin：$pinned" >> "$GITHUB_STEP_SUMMARY"
+            echo "上游 Hex 已是最新 pin：\`$pinned\`" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Check patches against upstream
@@ -96,10 +94,10 @@ jobs:
             for patch in "$GITHUB_WORKSPACE"/hex-shell/patches/*.patch; do
               git apply --ignore-whitespace --whitespace=nowarn "$patch"
             done
-            echo "上游 ${head:0:7}：overlay + 补丁全部干净套上。" >> "$GITHUB_STEP_SUMMARY"
+            echo "上游 \`${head:0:7}\`：overlay + 补丁全部干净套上。" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::error::上游 ${head:0:7} 与 hex-shell 补丁冲突，需要人工改补丁（见上方 git apply 输出）。"
-            echo "上游 ${head:0:7}：补丁冲突，未更新 pin。" >> "$GITHUB_STEP_SUMMARY"
+            echo "上游 \`${head:0:7}\`：补丁冲突，未更新 pin。" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
@@ -110,13 +108,13 @@ jobs:
           set -euo pipefail
           head="${{ steps.up.outputs.head }}"
           pinned="${{ steps.up.outputs.pinned }}"
-          sed -i "s/$pinned/$head/g" .github/workflows/hex-shell.yml
+          printf '%s\n' "$head" > hex-shell/upstream-ref.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .github/workflows/hex-shell.yml
+          git add hex-shell/upstream-ref.txt
           git commit -m "chore(hex-shell): 同步上游 Hex ${head:0:7}"
           git push origin HEAD:hex-shell
-          echo "已把 pin 从 ${pinned:0:7} 更新到 ${head:0:7}。" >> "$GITHUB_STEP_SUMMARY"
+          echo "已把 pin 从 \`${pinned:0:7}\` 更新到 \`${head:0:7}\`。" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger build
         if: steps.check.outputs.clean == '1' && (github.event_name == 'schedule' || inputs.auto_build)

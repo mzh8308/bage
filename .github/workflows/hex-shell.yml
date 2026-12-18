@@ -2,16 +2,18 @@ name: Hex shell
 
 # Hex 壳（上游 anomalyco/hex）的 CI。仓库里不保存 Hex 源码：每次按固定 commit 拉上游，
 # 叠加 hex-shell/ 下的覆盖文件与补丁后构建。hex-shell/ 为空时等于上游原样构建（第 0 阶段基线）。
+# 上游 pin 在 hex-shell/upstream-ref.txt（普通文件，同步工作流才能用 GITHUB_TOKEN 改它；
+# GITHUB_TOKEN 不允许改 .github/workflows 下的文件）。
 on:
   push:
     branches: [hex-shell]
   workflow_dispatch:
     inputs:
       hex_ref:
-        description: anomalyco/hex 的 commit / tag / 分支
+        description: anomalyco/hex 的 commit / tag / 分支（留空用 hex-shell/upstream-ref.txt 的 pin）
         type: string
         required: false
-        default: "54ea4c237667c4515f01d6c988dce465a5eeb13a"
+        default: ""
 
 permissions:
   contents: read
@@ -22,8 +24,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # 上游 dev 分支 2026-12-18 的 commit，可行性分析基于此版本。
-  HEX_REF_DEFAULT: 54ea4c237667c4515f01d6c988dce465a5eeb13a
   # 与上游 check-windows.yml 一致：可移植的 CPU 内核，否则 ggml 会按构建机 CPU 调优。
   TRANSCRIBE_CMAKE_ARGS: -DGGML_NATIVE=OFF
 
@@ -33,10 +33,25 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
+      - name: Resolve upstream commit
+        id: pin
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ref = "${{ inputs.hex_ref }}"
+          if (-not $ref) {
+            $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/contents/hex-shell/upstream-ref.txt?ref=$env:GITHUB_REF_NAME"
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github.raw" }
+            try { $ref = (Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 30).Trim() } catch { $ref = "" }
+          }
+          if ($ref -notmatch '^[0-9a-f]{40}$') { throw "cannot resolve upstream commit (hex-shell/upstream-ref.txt or hex_ref input): '$ref'" }
+          "ref=$ref" >> $env:GITHUB_OUTPUT
+          Write-Host "upstream commit: $ref"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: anomalyco/hex
-          ref: ${{ inputs.hex_ref || env.HEX_REF_DEFAULT }}
+          ref: ${{ steps.pin.outputs.ref }}
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

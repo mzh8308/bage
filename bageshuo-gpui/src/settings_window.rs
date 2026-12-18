@@ -87,7 +87,7 @@ pub enum SettingsCommand {
     OpenLogin,
     RefreshAccountAndSync,
     Logout,
-    SetPetSize(String),
+    SetPetSize(u32),
 }
 
 /// 主控 `Root` 与独立设置窗口共享的只读视图快照。
@@ -1083,7 +1083,7 @@ impl SettingsView {
         s: &bageshuo_rs::config::Settings,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let size_val = s.desktop_pet_size.as_str();
+        let size_val = s.desktop_pet_size;
         div()
             .flex()
             .flex_col()
@@ -1115,22 +1115,22 @@ impl SettingsView {
                         .child(seg_btn(
                             "pet-sm",
                             "小",
-                            size_val == "small",
-                            |this, _, _, _| this.send(SettingsCommand::SetPetSize("small".into())),
+                            size_val > 0 && size_val <= 96,
+                            |this, _, _, _| this.send(SettingsCommand::SetPetSize(80)),
                             cx,
                         ))
                         .child(seg_btn(
                             "pet-md",
                             "中",
-                            size_val == "medium" || size_val.is_empty(),
-                            |this, _, _, _| this.send(SettingsCommand::SetPetSize("medium".into())),
+                            size_val == 0 || (size_val > 96 && size_val <= 140),
+                            |this, _, _, _| this.send(SettingsCommand::SetPetSize(120)),
                             cx,
                         ))
                         .child(seg_btn(
                             "pet-lg",
                             "大",
-                            size_val == "large",
-                            |this, _, _, _| this.send(SettingsCommand::SetPetSize("large".into())),
+                            size_val > 140,
+                            |this, _, _, _| this.send(SettingsCommand::SetPetSize(160)),
                             cx,
                         )),
                 ),

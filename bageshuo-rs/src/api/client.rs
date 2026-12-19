@@ -261,6 +261,68 @@ impl ApiClient {
         .await
     }
 
+    /// 添加一个手动热词（`addSource: MANUAL`）。请求体 `{"word": "..."}`。
+    pub async fn add_hot_word(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+        word: &str,
+    ) -> Result<serde_json::Value> {
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!("{}{}", self.base_url, HOT_WORDS_PATH);
+        let builder = self
+            .http
+            .post(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&serde_json::json!({ "word": word }));
+        let body = self.send(self.apply_auth(builder), "热词接口").await?;
+        parse_envelope(&body)
+    }
+
+    /// 给一个手动热词改名：`POST /api/v1/hot-words/{id}/update`，请求体 `{"word": "..."}`。
+    pub async fn update_hot_word(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+        id: &str,
+        word: &str,
+    ) -> Result<serde_json::Value> {
+        check_hot_word_id(id)?;
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!("{}{}/{}/update", self.base_url, HOT_WORDS_PATH, id);
+        let builder = self
+            .http
+            .post(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&serde_json::json!({ "word": word }));
+        let body = self.send(self.apply_auth(builder), "热词接口").await?;
+        parse_envelope(&body)
+    }
+
+    /// 删除一个手动热词：`POST /api/v1/hot-words/{id}/delete`。
+    pub async fn delete_hot_word(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+        id: &str,
+    ) -> Result<serde_json::Value> {
+        check_hot_word_id(id)?;
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!("{}{}/{}/delete", self.base_url, HOT_WORDS_PATH, id);
+        let builder = self
+            .http
+            .post(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json");
+        let body = self.send(self.apply_auth(builder), "热词接口").await?;
+        parse_envelope(&body)
+    }
+
     async fn send(&self, builder: reqwest::RequestBuilder, what: &str) -> Result<String> {
         let response = builder
             .send()
@@ -303,6 +365,14 @@ impl ApiClient {
         }
         Ok(body)
     }
+}
+
+/// 热词 id 只允许字母、数字和连字符，免得拼进 URL 路径时被注入。
+fn check_hot_word_id(id: &str) -> Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(BsError::InvalidInput(format!("热词 id 非法: {id}")));
+    }
+    Ok(())
 }
 
 fn truncate(text: &str, max: usize) -> String {

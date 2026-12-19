@@ -29,8 +29,28 @@ const PIECE_SAMPLES: usize = 20 * 16_000;
 const CUT_WINDOW: usize = 2 * 16_000;
 
 pub(crate) use service::{
-    NeteaseStream, account_label, enabled, ensure_login, switch_account, transcribe_whole,
+    NeteaseStream, account_label, enabled, ensure_login, hot_words, switch_account,
+    transcribe_whole,
 };
+
+/// 一条网易云端热词（`/api/v1/hot-words` 返回项）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HotWord {
+    pub(crate) id: String,
+    pub(crate) word: String,
+    /// `addSource: MANUAL`：手动添加；否则是网易自动识别的词。
+    pub(crate) manual: bool,
+    pub(crate) editable: bool,
+}
+
+/// 一次热词操作：读列表，或先增/改/删再读回最新列表。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HotAction {
+    List,
+    Add(String),
+    Rename(String, String),
+    Remove(String),
+}
 
 /// 界面裁剪（网易版界面）是否生效：正常构建里等同于 `enabled()`，但仓库自带的
 /// 单元测试跑在未设 `HEX_ENGINE` 的环境里，那些测试断言的是上游界面（语音模型行、
@@ -102,6 +122,11 @@ mod service {
         Whole {
             clip: Vec<f32>,
             reply: mpsc::Sender<Outcome<Heard>>,
+        },
+        /// 热词列表 / 增删改（`/api/v1/hot-words`），结果是最新列表。
+        HotWords {
+            action: super::HotAction,
+            reply: mpsc::Sender<Outcome<Vec<super::HotWord>>>,
         },
     }
 
@@ -397,8 +422,93 @@ mod service {
                     };
                     let _ = reply.send(outcome);
                 }
+                Job::HotWords { action, reply } => {
+                    let outcome = match credentials {
+                        Ok(credentials) => hot_words(&credentials, action).await,
+                        Err(error) => Err(error),
+                    };
+                    let _ = reply.send(outcome);
+                }
             }
         }
+    }
+
+    /// 解析热词列表响应：`data` 是数组，或带 `items` / `list` / `records` 的对象。
+    fn parse_hot_words(value: &serde_json::Value) -> Vec<super::HotWord> {
+        let items = value
+            .as_array()
+            .or_else(|| value.get("items").and_then(|v| v.as_array()))
+            .or_else(|| value.get("list").and_then(|v| v.as_array()))
+            .or_else(|| value.get("records").and_then(|v| v.as_array()));
+        let Some(items) = items else {
+            return Vec::new();
+        };
+        let mut words = Vec::new();
+        for item in items {
+            let id = item
+                .get("hotWordId")
+                .or_else(|| item.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let word = item
+                .get("word")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            if id.is_empty() || word.is_empty() {
+                continue;
+            }
+            let manual = item
+                .get("addSource")
+                .and_then(|v| v.as_str())
+                .is_some_and(|source| source.eq_ignore_ascii_case("MANUAL"));
+            let editable = item
+                .get("editable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            words.push(super::HotWord {
+                id: id.to_string(),
+                word: word.to_string(),
+                manual,
+                editable,
+            });
+        }
+        words
+    }
+
+    /// 一次热词操作：先做增/改/删（如果有），再拉最新列表返回。
+    async fn hot_words(
+        credentials: &Credentials,
+        action: super::HotAction,
+    ) -> Outcome<Vec<super::HotWord>> {
+        let now = now_ms();
+        let client = &credentials.client;
+        match action {
+            super::HotAction::List => {}
+            super::HotAction::Add(word) => {
+                client
+                    .add_hot_word(&credentials.context, &credentials.meta, now, &word)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            super::HotAction::Rename(id, word) => {
+                client
+                    .update_hot_word(&credentials.context, &credentials.meta, now, &id, &word)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            super::HotAction::Remove(id) => {
+                client
+                    .delete_hot_word(&credentials.context, &credentials.meta, now, &id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let value = client
+            .fetch_hot_words(&credentials.context, &credentials.meta, now_ms())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(parse_hot_words(&value))
     }
 
     /// Hex 的听写语言 → 网易 `utterance.start` 的 `sourceLanguage`：
@@ -975,6 +1085,19 @@ mod service {
             }
         }
     }
+
+    /// 在调用线程上阻塞地做一次热词操作（UI 在工作线程里调它）。
+    pub(crate) fn hot_words(action: super::HotAction) -> Outcome<Vec<super::HotWord>> {
+        let (reply, replies) = mpsc::channel();
+        jobs()
+            .send(Job::HotWords { action, reply })
+            .map_err(|_| "语音服务没有启动".to_string())?;
+        match replies.recv_timeout(Duration::from_secs(20)) {
+            Ok(outcome) => outcome,
+            Err(RecvTimeoutError::Timeout) => Err("语音服务没有及时返回结果，请重试".into()),
+            Err(RecvTimeoutError::Disconnected) => Err("语音服务已停止".into()),
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1026,5 +1149,9 @@ mod service {
         _canceled: &dyn Fn() -> bool,
     ) -> Outcome<Heard> {
         Err("the speech service is unavailable".into())
+    }
+
+    pub(crate) fn hot_words(_action: super::HotAction) -> Outcome<Vec<super::HotWord>> {
+        Err("the speech service is only built for Windows".into())
     }
 }

@@ -1,0 +1,199 @@
+diff --git a/src/rune_ui/vocabulary.rs b/src/rune_ui/vocabulary.rs
+index cc3d78d..cc33eab 100644
+--- a/src/rune_ui/vocabulary.rs
++++ b/src/rune_ui/vocabulary.rs
+@@ -19,6 +19,8 @@ use crate::desktop::file_dialog::{Dialog, Filter, Pending, Target};
+ use crate::desktop::i18n::{tr, tr_fill, tr_named};
+ use crate::dictation::vocabulary::csv::{self, MergeSummary};
+ use crate::dictation::vocabulary::{self, VocabularyEntry};
++
++mod netease;
+ /// One term row: a regular text field and its padding.
+ const ROW_HEIGHT: f32 = 36.0;
+ /// The term list's fades; the bottom one is the gap before the footer at
+@@ -75,6 +77,7 @@ pub(super) struct VocabularyEditor {
+     /// The file dialogs Import… and Export… asked for.
+     import_chooser: Option<Pending>,
+     export_chooser: Option<Pending>,
++    netease: netease::HotEditor,
+ }
+ 
+ impl VocabularyEditor {
+@@ -248,6 +251,9 @@ impl VocabularyEditor {
+ 
+ /// What General's Vocabulary row shows: how many terms are saved.
+ pub(super) fn summary(ui: &Ui) -> String {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return netease::summary(ui);
++    }
+     match ui.settings.vocabulary.len() {
+         0 => tr("None").to_string(),
+         1 => tr("1 term").to_string(),
+@@ -260,6 +266,9 @@ pub(super) fn summary(ui: &Ui) -> String {
+ /// prompt), unless its "sounds like" spellings are corrected after each run
+ /// anyway (Labs › Misheard as for every model).
+ pub(super) fn unused_note(ui: &Ui) -> Option<String> {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return None;
++    }
+     let model = crate::transcription::models::definition(ui.settings.transcription.model);
+     (!model.uses_vocabulary() && !spellings_corrected(ui)).then(|| {
+         tr_fill(
+@@ -302,6 +311,10 @@ fn spellings_corrected(ui: &Ui) -> bool {
+ /// Opens the sheet alone, with an empty row to type into when the list is
+ /// empty.
+ pub(crate) fn open(ui: &mut Ui) {
++    if crate::transcription::engine::netease::ui_enabled() {
++        netease::open(ui);
++        return;
++    }
+     ui.open_modal(Modal::Vocabulary);
+     ui.vocabulary.status = None;
+     // The field typed in last time keeps its focus flag after the sheet
+@@ -318,6 +331,10 @@ pub(super) fn close(ui: &mut Ui) {
+ }
+ 
+ pub(super) fn on_close(ui: &mut Ui) {
++    if crate::transcription::engine::netease::ui_enabled() {
++        netease::on_close(ui);
++        return;
++    }
+     ui.vocabulary.added = None;
+     ui.vocabulary.status = None;
+     ui.flush_drafts();
+@@ -448,6 +465,9 @@ fn choose_export(ui: &mut Ui) {
+ /// The file dialogs' answers, since the last call. True when one changed
+ /// what the sheet shows or what settings hold.
+ pub(super) fn poll(ui: &mut Ui) -> bool {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return netease::poll(ui);
++    }
+     // A closed sheet or the lab off takes no answer: a dialog that finishes
+     // after either changes nothing.
+     if !ui.is_modal(Modal::Vocabulary) || !on(ui) {
+@@ -724,6 +744,9 @@ fn column_labels(p: Paint) -> El {
+ }
+ 
+ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return netease::modal(ui, p);
++    }
+     let rows = col()
+         .key("terms")
+         .pl(SIDE_ROOM)
+diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
+index fe4f8ba..a9ed574 100644
+--- a/src/desktop/i18n/netease_account.rs
++++ b/src/desktop/i18n/netease_account.rs
+@@ -8,6 +8,18 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+     ("Signed in as {}", ["Zalogowano jako {}", "已登录：{}", "{} でログイン中", "Angemeldet als {}", "Sesión iniciada como {}", "Ви увійшли як {}"]),
+     ("Not signed in. Dictation asks you to sign in.", ["Nie zalogowano. Dyktowanie poprosi o zalogowanie.", "尚未登录，听写时会打开登录窗口。", "未ログインです。音声入力のときにログインを求められます。", "Nicht angemeldet. Das Diktieren bittet um die Anmeldung.", "Sin sesión iniciada. El dictado te pedirá iniciar sesión.", "Ви не увійшли. Диктування попросить увійти."]),
+     ("Switch account", ["Przełącz konto", "切换账号", "アカウントを切り替え", "Konto wechseln", "Cambiar de cuenta", "Змінити обліковий запис"]),
++    ("NetEase hot words", ["Słowa kluczowe NetEase", "网易热词", "NetEase ホットワード", "NetEase-Hotwords", "Palabras clave de NetEase", "Гарячі слова NetEase"]),
++    ("Cloud hot words synced with your NetEase account. Auto-detected words are read-only.", ["Słowa kluczowe w chmurze zsynchronizowane z kontem NetEase. Automatycznie wykryte słowa są tylko do odczytu.", "与网易账号同步的云端热词，自动识别的词为只读。", "NetEase アカウントと同期されるクラウドのホットワードです。自動検出された語句は読み取り専用です。", "Cloud-Hotwords, die mit deinem NetEase-Konto synchronisiert werden. Automatisch erkannte Wörter sind schreibgeschützt.", "Palabras clave en la nube sincronizadas con tu cuenta de NetEase. Las detectadas automáticamente son de solo lectura.", "Хмарні гарячі слова, синхронізовані з вашим обліковим записом NetEase. Автоматично виявлені слова доступні лише для читання."]),
++    ("New hot word", ["Nowe słowo kluczowe", "输入新热词", "新しいホットワード", "Neues Hotword", "Nueva palabra clave", "Нове гаряче слово"]),
++    ("Loading hot words…", ["Ładowanie słów kluczowych…", "正在加载热词…", "ホットワードを読み込み中…", "Hotwords werden geladen…", "Cargando palabras clave…", "Завантаження гарячих слів…"]),
++    ("No hot words yet.", ["Brak słów kluczowych.", "暂无热词。", "ホットワードはまだありません。", "Noch keine Hotwords.", "Aún no hay palabras clave.", "Гарячих слів ще немає."]),
++    ("Manual", ["Ręczne", "手动", "手動", "Manuell", "Manual", "Вручну"]),
++    ("Added “{}”.", ["Dodano „{}”.", "已添加“{}”。", "「{}」を追加しました。", "„{}“ hinzugefügt.", "Se añadió “{}”.", "Додано «{}»."]),
++    ("Renamed to “{}”.", ["Zmieniono na „{}”.", "已重命名为“{}”。", "「{}」に変更しました。", "In „{}“ umbenannt.", "Renombrado a “{}”.", "Перейменовано на «{}»."]),
++    ("Removed hot word.", ["Usunięto słowo kluczowe.", "已删除热词。", "ホットワードを削除しました。", "Hotword entfernt.", "Palabra clave eliminada.", "Гаряче слово видалено."]),
++    ("Couldn't update hot words: {}", ["Nie udało się zaktualizować słów kluczowych: {}", "无法更新热词：{}", "ホットワードを更新できませんでした: {}", "Hotwords konnten nicht aktualisiert werden: {}", "No se pudieron actualizar las palabras clave: {}", "Не вдалося оновити гарячі слова: {}"]),
++    ("Please enter a hot word.", ["Wpisz słowo kluczowe.", "请输入热词。", "ホットワードを入力してください。", "Bitte ein Hotword eingeben.", "Introduce una palabra clave.", "Введіть гаряче слово."]),
++    ("Hot words are up to 64 characters.", ["Słowo kluczowe może mieć do 64 znaków.", "热词最多 64 个字符。", "ホットワードは 64 文字以内です。", "Hotwords dürfen bis zu 64 Zeichen lang sein.", "Las palabras clave admiten hasta 64 caracteres.", "Гаряче слово може містити до 64 символів."]),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -16,6 +28,18 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+     ("Signed in as {}", "Connecté en tant que {}"),
+     ("Not signed in. Dictation asks you to sign in.", "Non connecté. La dictée vous demandera de vous connecter."),
+     ("Switch account", "Changer de compte"),
++    ("NetEase hot words", "Mots-clés NetEase"),
++    ("Cloud hot words synced with your NetEase account. Auto-detected words are read-only.", "Mots-clés cloud synchronisés avec votre compte NetEase. Les mots détectés automatiquement sont en lecture seule."),
++    ("New hot word", "Nouveau mot-clé"),
++    ("Loading hot words…", "Chargement des mots-clés…"),
++    ("No hot words yet.", "Aucun mot-clé pour l'instant."),
++    ("Manual", "Manuel"),
++    ("Added “{}”.", "« {} » ajouté."),
++    ("Renamed to “{}”.", "Renommé en « {} »."),
++    ("Removed hot word.", "Mot-clé supprimé."),
++    ("Couldn't update hot words: {}", "Impossible de mettre à jour les mots-clés : {}"),
++    ("Please enter a hot word.", "Veuillez saisir un mot-clé."),
++    ("Hot words are up to 64 characters.", "Les mots-clés sont limités à 64 caractères."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -24,6 +48,18 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+     ("Signed in as {}", "Conectado como {}"),
+     ("Not signed in. Dictation asks you to sign in.", "Sem sessão iniciada. O ditado pedirá para iniciar sessão."),
+     ("Switch account", "Trocar de conta"),
++    ("NetEase hot words", "Palavras-chave NetEase"),
++    ("Cloud hot words synced with your NetEase account. Auto-detected words are read-only.", "Palavras-chave na nuvem sincronizadas com sua conta NetEase. Palavras detectadas automaticamente são somente leitura."),
++    ("New hot word", "Nova palavra-chave"),
++    ("Loading hot words…", "Carregando palavras-chave…"),
++    ("No hot words yet.", "Nenhuma palavra-chave ainda."),
++    ("Manual", "Manual"),
++    ("Added “{}”.", "“{}” adicionada."),
++    ("Renamed to “{}”.", "Renomeada para “{}”."),
++    ("Removed hot word.", "Palavra-chave removida."),
++    ("Couldn't update hot words: {}", "Não foi possível atualizar as palavras-chave: {}"),
++    ("Please enter a hot word.", "Digite uma palavra-chave."),
++    ("Hot words are up to 64 characters.", "As palavras-chave têm no máximo 64 caracteres."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -32,6 +68,18 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+     ("Signed in as {}", "Выполнен вход как {}"),
+     ("Not signed in. Dictation asks you to sign in.", "Вход не выполнен. Диктовка попросит войти."),
+     ("Switch account", "Сменить аккаунт"),
++    ("NetEase hot words", "Ключевые слова NetEase"),
++    ("Cloud hot words synced with your NetEase account. Auto-detected words are read-only.", "Облачные ключевые слова, синхронизированные с аккаунтом NetEase. Автоматически найденные слова доступны только для чтения."),
++    ("New hot word", "Новое ключевое слово"),
++    ("Loading hot words…", "Загрузка ключевых слов…"),
++    ("No hot words yet.", "Ключевых слов пока нет."),
++    ("Manual", "Вручную"),
++    ("Added “{}”.", "Добавлено «{}»."),
++    ("Renamed to “{}”.", "Переименовано в «{}»."),
++    ("Removed hot word.", "Ключевое слово удалено."),
++    ("Couldn't update hot words: {}", "Не удалось обновить ключевые слова: {}"),
++    ("Please enter a hot word.", "Введите ключевое слово."),
++    ("Hot words are up to 64 characters.", "Длина ключевого слова — до 64 символов."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -40,6 +88,18 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+     ("Signed in as {}", "Bejelentkezve: {}"),
+     ("Not signed in. Dictation asks you to sign in.", "Nincs bejelentkezve. A diktálás bejelentkezést kér."),
+     ("Switch account", "Fiókváltás"),
++    ("NetEase hot words", "NetEase kulcsszavak"),
++    ("Cloud hot words synced with your NetEase account. Auto-detected words are read-only.", "A NetEase-fiókkal szinkronizált felhős kulcsszavak. Az automatikusan felismert szavak csak olvashatók."),
++    ("New hot word", "Új kulcsszó"),
++    ("Loading hot words…", "Kulcsszavak betöltése…"),
++    ("No hot words yet.", "Még nincsenek kulcsszavak."),
++    ("Manual", "Kézi"),
++    ("Added “{}”.", "„{}” hozzáadva."),
++    ("Renamed to “{}”.", "Átnevezve: „{}”."),
++    ("Removed hot word.", "Kulcsszó eltávolítva."),
++    ("Couldn't update hot words: {}", "A kulcsszavak frissítése sikertelen: {}"),
++    ("Please enter a hot word.", "Adjon meg egy kulcsszót."),
++    ("Hot words are up to 64 characters.", "A kulcsszavak legfeljebb 64 karakteresek lehetnek."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -48,4 +108,16 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
+     ("Signed in as {}", "{} olarak oturum açıldı"),
+     ("Not signed in. Dictation asks you to sign in.", "Oturum açılmadı. Dikte oturum açmanızı ister."),
+     ("Switch account", "Hesabı değiştir"),
++    ("NetEase hot words", "NetEase anahtar kelimeleri"),
++    ("Cloud hot words synced with your NetEase account. Auto-detected words are read-only.", "NetEase hesabınızla eşitlenen bulut anahtar kelimeleri. Otomatik algılanan kelimeler salt okunurdur."),
++    ("New hot word", "Yeni anahtar kelime"),
++    ("Loading hot words…", "Anahtar kelimeler yükleniyor…"),
++    ("No hot words yet.", "Henüz anahtar kelime yok."),
++    ("Manual", "Manuel"),
++    ("Added “{}”.", "“{}” eklendi."),
++    ("Renamed to “{}”.", "“{}” olarak yeniden adlandırıldı."),
++    ("Removed hot word.", "Anahtar kelime kaldırıldı."),
++    ("Couldn't update hot words: {}", "Anahtar kelimeler güncellenemedi: {}"),
++    ("Please enter a hot word.", "Lütfen bir anahtar kelime girin."),
++    ("Hot words are up to 64 characters.", "Anahtar kelimeler en fazla 64 karakter olabilir."),
+ ];

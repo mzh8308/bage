@@ -103,8 +103,9 @@ jobs:
           # 网易版版本号：<上游 crate 版本>-net.<run_number>，每次构建唯一（更新器靠它判断新旧）。
           $base = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           $version = "$base-net.$env:GITHUB_RUN_NUMBER"
-          "HEX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "HEX_BUILD_CHANNEL=stable" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # 直接设进本步骤的环境变量（GITHUB_ENV 只对后续步骤生效），build.rs 用它当 --version 与更新校验的版本号。
+          $env:HEX_VERSION = $version
+          $env:HEX_BUILD_CHANNEL = "stable"
           Write-Host "Hex NetEase version: $version"
           # 依赖全部锁在 hex-shell/overlay/Cargo.lock 里（随上游提交号一起钉死）。
           # 改了补丁里的依赖时，先去掉 --locked 跑一次，把产物里的锁文件回填再提交。
@@ -133,9 +134,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
-          $version = "$env:HEX_VERSION"
-          $tag = "net-$version"
           $exe = "target\release\hex.exe"
+          # 从刚构建的 exe 读版本号（--version 输出 “hex <version>”）。
+          $version = (& $exe --version | Out-String).Trim().Split(" ")[-1]
+          if ($version -notmatch '^[0-9A-Za-z.+-]+$') { throw "unexpected --version: $version" }
+          $tag = "net-$version"
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item $exe).Length
           $repo = $env:GITHUB_REPOSITORY

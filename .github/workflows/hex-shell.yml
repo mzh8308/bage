@@ -4,6 +4,11 @@ name: Hex shell
 # 叠加 hex-shell/ 下的覆盖文件与补丁后构建。hex-shell/ 为空时等于上游原样构建（第 0 阶段基线）。
 # 上游 pin 在 hex-shell/upstream-ref.txt（普通文件，同步工作流才能用 GITHUB_TOKEN 改它；
 # GITHUB_TOKEN 不允许改 .github/workflows 下的文件）。
+#
+# 每次构建成功还会发布应用内更新：
+#   - Release net-<version>（prerelease）带 hex.exe；
+#   - 滚动 Release stable-manifest 的 stable.json（网易版更新器只读这一份清单）。
+# 版本号是 <上游 crate 版本>-net.<run_number>，每次构建唯一，更新器靠它和 sha256 判断新旧。
 on:
   push:
     branches: [main]
@@ -16,7 +21,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: hex-shell-${{ github.ref }}
@@ -95,6 +100,12 @@ jobs:
         shell: pwsh
         run: |
           $sw = [Diagnostics.Stopwatch]::StartNew()
+          # 网易版版本号：<上游 crate 版本>-net.<run_number>，每次构建唯一（更新器靠它判断新旧）。
+          $base = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $version = "$base-net.$env:GITHUB_RUN_NUMBER"
+          "HEX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "HEX_BUILD_CHANNEL=stable" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Hex NetEase version: $version"
           # 依赖全部锁在 hex-shell/overlay/Cargo.lock 里（随上游提交号一起钉死）。
           # 改了补丁里的依赖时，先去掉 --locked 跑一次，把产物里的锁文件回填再提交。
           cargo build --release --locked
@@ -106,6 +117,7 @@ jobs:
             "## Hex build",
             "- upstream commit: $(git rev-parse HEAD)",
             "- hex-shell changes applied on top: $changed file(s)",
+            "- version: $version",
             "- build time: $([int]$sw.Elapsed.TotalMinutes) min",
             "- hex.exe: $([math]::Round($exe.Length / 1MB, 1)) MB"
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
@@ -115,3 +127,62 @@ jobs:
           path: target/release/hex.exe
           if-no-files-found: error
           retention-days: 14
+      - name: Publish NetEase release and update manifest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "$env:HEX_VERSION"
+          $tag = "net-$version"
+          $exe = "target\release\hex.exe"
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $exe).Length
+          $repo = $env:GITHUB_REPOSITORY
+          # 1) 版本 Release（prerelease）：带 hex.exe。
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe --clobber --repo $repo
+          } else {
+            gh release create $tag $exe --repo $repo --prerelease --title "Hex NetEase $version" --notes "网易叭哥说内核的 Hex $version（上游 $(git rev-parse --short HEAD)）"
+          }
+          if ($LASTEXITCODE -ne 0) { throw "could not publish release $tag" }
+          # 2) 滚动清单 Release stable-manifest：stable.json 指向上面的版本 Release。
+          $manifest = [ordered]@{
+            schema = 1
+            app = "hex"
+            artifact = "desktop"
+            channel = "stable"
+            sequence = [int]$env:GITHUB_RUN_NUMBER
+            published_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            release = [ordered]@{
+              version = $version
+              rollout_percent = 100
+              required = $false
+              notes_url = "https://github.com/$repo/releases/tag/$tag"
+              targets = [ordered]@{
+                "windows-x64" = [ordered]@{
+                  url = "https://github.com/$repo/releases/download/$tag/hex.exe"
+                  size = $size
+                  sha256 = $sha
+                }
+              }
+              distributions = @()
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content -Path stable.json -Encoding utf8
+          gh release view stable-manifest --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload stable-manifest stable.json --clobber --repo $repo
+          } else {
+            gh release create stable-manifest stable.json --repo $repo --prerelease --title "stable manifest" --notes "网易版更新器读取的滚动清单；每次构建覆盖"
+          }
+          if ($LASTEXITCODE -ne 0) { throw "could not publish stable-manifest" }
+          @(
+            "",
+            "## 应用内更新",
+            "- release: $tag",
+            "- version: $version",
+            "- sha256: $sha",
+            "- manifest: https://github.com/$repo/releases/download/stable-manifest/stable.json"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

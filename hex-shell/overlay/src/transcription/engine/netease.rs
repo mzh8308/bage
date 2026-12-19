@@ -1060,8 +1060,9 @@ mod service {
         piece: &[f32],
         credentials: &Credentials,
         warm: &mut Option<RealtimeSession>,
+        mode: &super::Mode,
     ) -> Outcome<String> {
-        let (mut session, reused) = begin(credentials, warm).await?;
+        let (mut session, reused) = begin(credentials, warm, mode).await?;
         // 没有实时音频可收：发端握在手里，等 ready 的循环就不会当成取消。
         let (_keep, mut idle) = unbounded_channel::<Feed>();
         let mut none = Vec::new();
@@ -1071,7 +1072,7 @@ mod service {
         if reused && !matches!(ready, Ok(Ready::Yes)) {
             // 复用的连接在 ready 之前被收掉：换一条新连接再试一次。
             session.close().await;
-            let (fresh, _) = begin(credentials, warm).await?;
+            let (fresh, _) = begin(credentials, warm, mode).await?;
             session = fresh;
             ready =
                 await_ready(&mut session, &mut idle, &mut none, &mut finished).await;
@@ -1096,8 +1097,9 @@ mod service {
     async fn whole(clip: Vec<f32>, credentials: &Credentials) -> Outcome<Heard> {
         let mut warm: Option<RealtimeSession> = None;
         let mut texts: Vec<String> = Vec::new();
+        let mode = take_mode();
         for piece in pieces(&clip) {
-            let text = upload(piece, credentials, &mut warm).await?;
+            let text = upload(piece, credentials, &mut warm, &mode).await?;
             if !text.trim().is_empty() {
                 texts.push(text.trim().to_string());
             }

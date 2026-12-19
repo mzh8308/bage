@@ -1,16 +1,15 @@
 name: Hex shell sync
 
-# 同步上游 anomalyco/hex 与网易叭哥说官方更新源：
-#  1. 取上游 dev 最新提交；与本仓 pin（hex-shell/upstream-ref.txt）相同就到此为止。
+# 同步上游 anomalyco/hex 与网易叭哥说官方更新源（每天北京时间 03:00，也可手动触发）：
+#  1. 取上游 dev 最新提交；与本仓 pin（hex-shell/upstream-ref.txt）相同就跳过上游部分。
 #  2. 有变化：下载该提交源码，铺上 hex-shell/overlay，再对 hex-shell/patches/*.patch 做
 #     git apply --check。冲突就红、不更新 pin；干净就改 pin 并触发一次 hex-shell 构建。
-#  3. 顺带核对网易官方更新源 latest-windows.json 相对 hex-shell/netease-baseline.json
-#     有没有新版本，写进 job summary（不自动改基线，等人工适配）。
+#  3. 网易官方更新日志（bug.youdao.com/#/changelog 的数据源）与安装包更新源：每天拉一次，
+#     与 hex-shell/netease-baseline.json 对比；有变化就更新基线并提交，写进 job summary。
+#     GitHub runner 在海外，连不上 youdao 时只记一笔，不算失败。
 #
-# GitHub 只允许默认分支（main）上的 workflow 被 workflow_dispatch / schedule 触发，
-# 工作分支是 main（仓库唯一长期分支）。
-#
-# 用 GITHUB_TOKEN 推送的提交不会自动触发 push 事件，所以 bump 之后显式 gh workflow run。
+# 工作分支是 main（仓库唯一长期分支）。用 GITHUB_TOKEN 推送的提交不会自动触发 push 事件，
+# 所以 bump 之后显式 gh workflow run。
 
 on:
   schedule:
@@ -122,27 +121,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run hex-shell.yml --ref main -f hex_ref="${{ steps.up.outputs.head }}"
 
-      # GitHub 的海外 runner 不一定连得上 youdao 的 CDN；这一步只是顺带核对，连不上不算失败。
-      - name: Check NetEase 叭哥说 feed
+      - name: Fetch NetEase 叭哥说 feeds
+        id: netease
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          if ! curl -sS --connect-timeout 8 --max-time 20 --retry 1 "https://codown.youdao.com/bageshuo/latest-windows.json" -o "$RUNNER_TEMP/netease.json"; then
-            echo "网易官方更新源从 GitHub runner 连不上（超时），跳过核对。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          mkdir -p "$RUNNER_TEMP/netease"
+          if curl -sS --connect-timeout 8 --max-time 25 --retry 1 "https://iau-json-store.youdao.com/api/v1/runtime/projects/bageshuo/items?key=changelog" -o "$RUNNER_TEMP/netease/changelog.json"; then
+            echo "changelog=$RUNNER_TEMP/netease/changelog.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "changelog=-" >> "$GITHUB_OUTPUT"
           fi
-          python3 - <<'PY'
-          import json, os
-          d = json.load(open(os.environ["RUNNER_TEMP"] + "/netease.json", encoding="utf-8"))
-          now = {"version": d.get("version"), "ver": d.get("ver"), "pub_date": d.get("pub_date")}
-          old = json.load(open("hex-shell/netease-baseline.json", encoding="utf-8"))
-          changed = old.get("version") != now["version"] or old.get("ver") != now["ver"]
-          notes = str(d.get("notes") or "").strip().replace("\n", " / ")[:500]
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-              f.write("\n### 网易叭哥说\n")
-              f.write(f"- 官方版: {now['version']} (ver {now['ver']}, {now['pub_date']})\n")
-              f.write(f"- 基线: {old.get('version')} (ver {old.get('ver')}) → {'有新版本' if changed else '无变化'}\n")
-              f.write(f"- 更新说明: {notes}\n")
-          print("netease changed:", changed)
-          PY
+          if curl -sS --connect-timeout 8 --max-time 20 --retry 1 "https://codown.youdao.com/bageshuo/latest-windows.json" -o "$RUNNER_TEMP/netease/installer.json"; then
+            echo "installer=$RUNNER_TEMP/netease/installer.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "installer=-" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compare NetEase feeds with baseline
+        id: compare
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 hex-shell/netease_check.py \
+            --changelog "${{ steps.netease.outputs.changelog || '-' }}" \
+            --installer "${{ steps.netease.outputs.installer || '-' }}" > "$RUNNER_TEMP/netease/summary.txt"
+          cat "$RUNNER_TEMP/netease/summary.txt" | sed '/^netease_changed=/d' >> "$GITHUB_STEP_SUMMARY"
+          changed=$(grep -oE 'netease_changed=[01]' "$RUNNER_TEMP/netease/summary.txt" | tail -1 | cut -d= -f2)
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          git status --short
+
+      - name: Commit NetEase baseline change
+        if: steps.compare.outputs.changed == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add hex-shell/netease-baseline.json hex-shell/netease-changelog-latest.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "chore(hex-shell): 记录网易叭哥说更新日志/安装包变化"
+          git push origin HEAD:main

@@ -55,7 +55,7 @@ $receipt = [ordered]@{
     method  = "direct"
     root    = $support
 }
-$receipt | ConvertTo-Json | Set-Content -Path (Join-Path $support "install.json") -Encoding utf8
+[IO.File]::WriteAllText((Join-Path $support "install.json"), ($receipt | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
 
 # 开始菜单快捷方式（更新器换版本时会把它改指向新版本）。
 $programs = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"

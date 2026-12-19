@@ -1,0 +1,533 @@
+diff --git a/src/dictation/cleanup/stage.rs b/src/dictation/cleanup/stage.rs
+index 35f70b6..3c786f8 100644
+--- a/src/dictation/cleanup/stage.rs
++++ b/src/dictation/cleanup/stage.rs
+@@ -77,7 +77,8 @@ pub(crate) fn applies_to_heard(language: &str, heard: Option<&str>) -> bool {
+ /// Whether one dictation is cleaned, over what its caller read: the lab's
+ /// switch, and the dictation itself. Pure, so every OS tests it.
+ pub(crate) fn wanted(lab: bool, text: &str, dictation: &Dictation<'_>) -> bool {
+-    lab && applies_to_heard(dictation.language, dictation.heard)
++    lab && !crate::transcription::engine::netease::ui_enabled()
++        && applies_to_heard(dictation.language, dictation.heard)
+         && dictation.style != Some(DictationStyle::Verbatim)
+         && !dictation.numbers_only
+         && !dictation.cancelled.load(Ordering::Acquire)
+@@ -91,6 +92,10 @@ pub(crate) fn stage(
+     text: &str,
+     dictation: &Dictation<'_>,
+ ) -> (String, Option<ProcessingObservation>) {
++    // 网易内核不跑本地清理模型：原样交出，也不记 Detect 跳过。
++    if crate::transcription::engine::netease::ui_enabled() {
++        return (text.to_owned(), None);
++    }
+     if !wanted(enabled, text, dictation) {
+         return (text.to_owned(), skipped_on_detect(enabled, text, dictation));
+     }
+@@ -150,6 +155,9 @@ fn skipped_on_detect(
+ /// the cleanup model downloads in the background if missing and warms on its
+ /// worker thread behind the person talking.
+ pub(crate) fn prepare() {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return;
++    }
+     #[cfg(not(test))]
+     if crate::app_settings::clean_up_what_i_say() && crate::app_settings::clean_up_may_run_now() {
+         super::v2::warm();
+diff --git a/src/labs/feature.rs b/src/labs/feature.rs
+index a55a1e0..641ded0 100644
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -324,6 +324,70 @@ define_features! {
+ }
+ 
+ impl Feature {
++    /// 网易版（云端语音内核，不跑本地模型/OpenCode）里仍然有意义的实验室开关。
++    pub const fn in_netease(self) -> bool {
++        !matches!(
++            self,
++            Self::FasterLiveText
++                | Self::LiveTyping
++                | Self::ModelSwitchShortcut
++                | Self::UnloadIdle
++                | Self::LocalOcr
++                | Self::VocabularyMenu
++                | Self::VocabularySpellings
++                | Self::SoundAlikeVocabulary
++                | Self::ApiTimestamps
++                | Self::ModesEditor
++                | Self::SkipShortRewrites
++                | Self::VoicePrompt
++                | Self::OnlyMyLanguages
++                | Self::ParakeetUltra
++                | Self::OpenCodeInWsl
++                | Self::WindowsProxySignIn
++                | Self::KeyboardModelSwitching
++                | Self::SkipPauses
++                | Self::BenchmarkDetails
++                | Self::ModelInPlace
++                | Self::KQuantModels
++                | Self::PickerDownloaded
++                | Self::PickerSortFilter
++                | Self::VoiceFilter
++                | Self::CursorContext
++                | Self::MeetingShortcut
++                | Self::MeetingAudioSource
++                | Self::StopAnyCallRecording
++                | Self::MeetingApiStatus
++                | Self::MeetingMicrophoneMute
++                | Self::MeetingPause
++                | Self::MeetingExcludeDictation
++                | Self::MeetingRadar
++                | Self::HideMeetingMenuBarTimer
++                | Self::CalendarMenu
++                | Self::HideUnansweredInvites
++                | Self::MeetAppSpeakerNames
++                | Self::MeetingLifecycleEvents
++                | Self::MeetingTags
++                | Self::MeetingRetranscribe
++                | Self::SpeakerDiarization
++                | Self::MeetingImportCli
++                | Self::GnomeMeetingCapsules
++                | Self::GnomeAnnotate
++                | Self::AnnotatePointerScreen
++                | Self::Screenshots
++                | Self::ScreenRecording
++                | Self::AnnotateReplay
++                | Self::CopyCaptureZip
++                | Self::AnnotateAgentTools
++                | Self::AnnotateAgentInstall
++                | Self::AnnotateShortcutPastes
++                | Self::AnnotateLastSession
++                | Self::AnnotateRepeatSend
++                | Self::AnnotateArrowSuggestions
++                | Self::UnifiedCapture
++                | Self::ScreenshotAutoClose
++        )
++    }
++
+     /// Who the feature is for. Every feature picks one.
+     pub const fn audience(self) -> Audience {
+         self.descriptor().audience
+diff --git a/src/rune_ui/agent_card.rs b/src/rune_ui/agent_card.rs
+index a5b1513..e8d8e34 100644
+--- a/src/rune_ui/agent_card.rs
++++ b/src/rune_ui/agent_card.rs
+@@ -387,12 +387,11 @@ pub(super) fn poll(ui: &mut Ui, clock: f64, _tx: &mut Tx) -> bool {
+ /// The section: its label with the install or the status on its line, then
+ /// the card of prompts.
+ pub(super) fn section(ui: &Ui, p: Paint) -> El {
+-    if crate::transcription::engine::netease::ui_enabled() {
+-        return rune::el();
+-    }
+     let state = &ui.agent_card;
++    let netease = crate::transcription::engine::netease::ui_enabled();
+     let prompts = Prompt::ALL
+         .into_iter()
++        .filter(|prompt| !(netease && *prompt == Prompt::Meeting))
+         .map(|prompt| prompt_row(ui, p, prompt))
+         .collect();
+     let mut body = card(p, "card", prompts);
+diff --git a/src/rune_ui/agent_card/tutorial.rs b/src/rune_ui/agent_card/tutorial.rs
+index 7752f30..e8cdd8b 100644
+--- a/src/rune_ui/agent_card/tutorial.rs
++++ b/src/rune_ui/agent_card/tutorial.rs
+@@ -25,9 +25,6 @@ pub(in crate::rune_ui) fn first_row_key(ui: &Ui) -> &'static str {
+ /// The group: the three steps until the setup is finished, then the ready
+ /// status and the prompts.
+ pub(in crate::rune_ui) fn rows_v2(ui: &Ui, p: Paint) -> El {
+-    if crate::transcription::engine::netease::ui_enabled() {
+-        return rune::el();
+-    }
+     let state = &ui.agent_card;
+     let (title, rows) = if tutorial_done(ui) {
+         (tr("Agents"), done_rows(ui, p))
+@@ -260,6 +257,10 @@ fn done_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
+         .children(
+             Prompt::ALL
+                 .into_iter()
++                .filter(|prompt| {
++                    !(*prompt == Prompt::Meeting
++                        && crate::transcription::engine::netease::ui_enabled())
++                })
+                 .map(|prompt| pill(p, prompt, prompt == pick)),
+         );
+     let prompts = col()
+diff --git a/src/rune_ui/find_popover/catalog.rs b/src/rune_ui/find_popover/catalog.rs
+index 77ee069..0d74535 100644
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -278,8 +278,10 @@ fn general(ui: &Ui, c: &mut Catalog) {
+             .about(tr("Auto only picks from these"))
+             .keywords("auto detect spoken languages limit");
+     }
+-    c.add(g, "transcription", None, tr_both("Speech model"))
+-        .keywords("model whisper parakeet transcription engine download");
++    if !crate::transcription::engine::netease::ui_enabled() {
++        c.add(g, "transcription", None, tr_both("Speech model"))
++            .keywords("model whisper parakeet transcription engine download");
++    }
+     c.add(
+         g,
+         crate::rune_ui::agent_card::Prompt::ALL[0].key(),
+@@ -359,7 +361,7 @@ fn general(ui: &Ui, c: &mut Catalog) {
+             .keywords("fix spelling vocabulary auto learn");
+     }
+     #[cfg(any(target_os = "windows", target_os = "linux"))]
+-    if caps.os != platform::Os::Macos {
++    if caps.os != platform::Os::Macos && !crate::transcription::engine::netease::ui_enabled() {
+         c.add(g, "speech-engine", dictation, tr_both("Speech engine"))
+             .keywords("gpu cpu vulkan cuda acceleration backend");
+     }
+@@ -425,7 +427,7 @@ fn general(ui: &Ui, c: &mut Catalog) {
+         tr_both("Interface language"),
+     )
+     .keywords("ui language translation locale display");
+-    if settings::updates_itself(ui) {
++    if settings::updates_itself(ui) && !crate::transcription::engine::netease::ui_enabled() {
+         c.add(g, "update-channel", application, tr_both("Update channel"))
+             .keywords("stable beta dev updates version release");
+     }
+@@ -433,16 +435,18 @@ fn general(ui: &Ui, c: &mut Catalog) {
+ 
+ fn output(ui: &Ui, c: &mut Catalog) {
+     let o = Pane::Output;
+-    c.add(
+-        o,
+-        "clean-up-what-i-say",
+-        Some(tr("Cleanup")),
+-        tr_both("Clean up what I say"),
+-    )
+-    .about(tr(
+-        "Removes ums and repeats, and writes numbers, emails, and links as text",
+-    ))
+-    .keywords("filler words ums cleanup format numbers emails");
++    if !crate::transcription::engine::netease::ui_enabled() {
++        c.add(
++            o,
++            "clean-up-what-i-say",
++            Some(tr("Cleanup")),
++            tr_both("Clean up what I say"),
++        )
++        .about(tr(
++            "Removes ums and repeats, and writes numbers, emails, and links as text",
++        ))
++        .keywords("filler words ums cleanup format numbers emails");
++    }
+     if general::chinese::shown(ui) {
+         c.add(
+             o,
+diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
+index 233d281..de4abac 100644
+--- a/src/rune_ui/general.rs
++++ b/src/rune_ui/general.rs
+@@ -148,9 +148,10 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+             rows.push(row.into());
+         }
+     }
+-    if crate::transcription::engine::netease::ui_enabled() { return netease_account::rows(ui, p, rows); }
++    if crate::transcription::engine::netease::ui_enabled() { rows.push(netease_account::row(ui, p)); }
+     rows.push(language_row(ui, p, layer).into());
+     rows.extend(chinese::rows(ui, p, layer));
++    if crate::transcription::engine::netease::ui_enabled() { return rows; }
+     rows.extend(my_languages::rows(ui, p, layer));
+     let picker_button = value_button(
+         p,
+@@ -751,7 +752,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+     let vocabulary_note = vocabulary_note
+         .as_deref()
+         .or(v2.then(|| tr("Names and terms Hex should spell your way")));
+-    if !crate::transcription::engine::netease::ui_enabled() {
+     rows.push(
+         icon_row(
+             p,
+@@ -770,7 +770,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+         )
+         .into(),
+     );
+-    }
+     // Labs › Switch model with keyboard language: its mappings, while on,
+     // under a row naming the lab, as Calendars heads the meetings under it.
+     if ui.platform.caps.keyboard_model_switching {
+diff --git a/src/rune_ui/general/my_languages.rs b/src/rune_ui/general/my_languages.rs
+index 57cea87..0e0f2af 100644
+--- a/src/rune_ui/general/my_languages.rs
++++ b/src/rune_ui/general/my_languages.rs
+@@ -21,6 +21,9 @@ const MENU: Menu = Menu::Pick(KEY);
+ 
+ /// How the selected model's Auto can be limited, while the row shows.
+ fn kind(ui: &Ui) -> Option<AutoLanguages> {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return None;
++    }
+     let selection = &ui.settings.transcription;
+     if !Feature::OnlyMyLanguages.on(&ui.settings) || selection.language != AUTO_LANGUAGE {
+         return None;
+diff --git a/src/rune_ui/general/netease_account.rs b/src/rune_ui/general/netease_account.rs
+index a887a23..ddafb24 100644
+--- a/src/rune_ui/general/netease_account.rs
++++ b/src/rune_ui/general/netease_account.rs
+@@ -1,37 +1,10 @@
+-//! 网易版的账号行：语音引擎是网易云端，通用页只显示当前登录的账号和“切换账号”。
++//! 网易版的账号行：语音引擎是网易云端，通用页显示当前登录的账号和“切换账号”。
+ //! 放在单独文件里，免得 general.rs 超过仓库的 1500 行源码上限（code_shape_tests.rs）。
+ 
+ use super::*;
+ 
+ /// 通用页“账号”一行：已登录时显示脱敏的手机号/昵称，未登录时提示听写会打开登录窗口。
+-/// 保留听写快捷键等前面的行，只把语言/语音模型两行换成账号行。
+-pub(super) fn rows(ui: &Ui, p: Paint, mut rows: Vec<CardRow>) -> Vec<CardRow> {
+-    rows.push(row(ui, p));
+-    rows.push(live_text_row(ui, p));
+-    rows
+-}
+-
+-/// 实时文字（听写时在录音指示器旁滚动显示识别中的文字）。上游在“实验室”里开关，
+-/// 默认关；网易版隐藏了实验室，所以把同一个 `labs.live_text` 开关放到通用页。
+-fn live_text_row(ui: &Ui, p: Paint) -> CardRow {
+-    icon_toggle_row(
+-        p,
+-        "netease-live-text",
+-        &WAVE,
+-        tr("Live text"),
+-        Some(tr(
+-            "Show your words next to the small recording indicator (Dictation HUD) as you speak, before the text is pasted",
+-        )),
+-        ui.settings.labs.live_text,
+-        |ui: &mut Ui| {
+-            let on = !ui.settings.labs.live_text;
+-            ui.update(|settings| crate::labs::Feature::LiveText.set(settings, on));
+-        },
+-    )
+-    .into()
+-}
+-
+-fn row(ui: &Ui, p: Paint) -> CardRow {
++pub(super) fn row(ui: &Ui, p: Paint) -> CardRow {
+     let press = |ui: &mut Ui, _: &mut Tx| {
+         #[cfg(target_os = "windows")]
+         ui.send(Request::NetEaseSwitchAccount);
+diff --git a/src/rune_ui/history.rs b/src/rune_ui/history.rs
+index cceaf54..c08ab76 100644
+--- a/src/rune_ui/history.rs
++++ b/src/rune_ui/history.rs
+@@ -574,6 +574,7 @@ pub(super) fn clear(ui: &mut Ui) {
+ /// The models Transcribe again can use: every available one that is
+ /// installed for the language it would run in.
+ fn installed_models(ui: &Ui) -> Vec<(TranscriptionModelId, std::borrow::Cow<'static, str>)> {
++    if crate::transcription::engine::netease::ui_enabled() { return vec![(ui.settings.transcription.model, std::borrow::Cow::Borrowed("网易叭哥说"))]; }
+     crate::transcription::models::all_models()
+         .into_iter()
+         .filter(|model| model.available())
+@@ -589,6 +590,7 @@ fn installed_models(ui: &Ui) -> Vec<(TranscriptionModelId, std::borrow::Cow<'sta
+ /// the language, then the ones it supports. `None` when it takes no hint, or
+ /// has only one, so there is nothing to choose.
+ pub(super) fn language_choices(model: TranscriptionModelId) -> Option<Vec<&'static str>> {
++    if crate::transcription::engine::netease::ui_enabled() { return None; }
+     let model = crate::transcription::models::definition(model);
+     let choices = model.language_choices();
+     (model.accepts_language_hint && choices.len() > 1).then_some(choices)
+diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
+index 98b975d..a24e7c4 100644
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -47,10 +47,6 @@ pub(super) static LABS_ICON: Icon = Icon {
+ 
+ /// Screenshots shares Annotate's slot in the combined Capture pane.
+ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
+-    if crate::transcription::engine::netease::ui_enabled() {
+-        // 网易版只留通用和历史记录：输出、会议、Annotate、快捷键都随本地模型或编程助手走。
+-        return vec![Pane::General, Pane::History];
+-    }
+     let mut panes = vec![Pane::General];
+     if super::shortcuts::available(ui) {
+         panes.push(Pane::Shortcuts);
+@@ -528,9 +524,11 @@ struct Row {
+ 
+ /// The labs this OS and build show, in the store's order.
+ fn shown(ui: &Ui) -> Vec<Row> {
++    let netease = crate::transcription::engine::netease::ui_enabled();
+     rows(ui)
+         .into_iter()
+         .filter(|row| row.lab.audience().reaches(crate::dev_build::is_dev_build()))
++        .filter(|row| !netease || matches!(row.lab, Lab::Feature(feature) if feature.in_netease()))
+         .collect()
+ }
+ 
+diff --git a/src/rune_ui/output.rs b/src/rune_ui/output.rs
+index 10a6a55..e497f5f 100644
+--- a/src/rune_ui/output.rs
++++ b/src/rune_ui/output.rs
+@@ -209,16 +209,18 @@ pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
+ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El {
+     ui.output.reduced.set(reduced);
+     let processing = &ui.settings.dictation_processing;
+-    let mut content = page(p, "output-content").children(trust_card(ui, p));
+-    if !crate::transcription::engine::netease::ui_enabled() {
+-        content = content.child(agent_card(ui, p, reduced));
+-    }
++    let mut content = page(p, "output-content")
++        .children(trust_card(ui, p))
++        .child(agent_card(ui, p, reduced));
+     // Labs › Dictation style writes every dictation after the corrections
+     // and any rewrite, before the transformations below.
+     if ui.settings.labs.dictation_style {
+         content = content.child(dictation_style(ui, p, layer));
+     }
+-    content = content.child(cleanup::clean_up_what_i_say(ui, p));
++    // 网易版：英文本地清理模型（Clean up what I say）不参与，行隐藏。
++    if !crate::transcription::engine::netease::ui_enabled() {
++        content = content.child(cleanup::clean_up_what_i_say(ui, p));
++    }
+     if super::general::chinese::shown(ui) {
+         content = content.child(chinese_spacing(ui, p));
+     }
+diff --git a/src/rune_ui/picker.rs b/src/rune_ui/picker.rs
+index 2702748..572ace6 100644
+--- a/src/rune_ui/picker.rs
++++ b/src/rune_ui/picker.rs
+@@ -186,6 +186,9 @@ pub(super) fn language_choices(ui: &Ui) -> Vec<&'static str> {
+         .iter()
+         .map(|(code, _)| *code)
+         .collect();
++    if crate::transcription::engine::netease::ui_enabled() {
++        return transcription_models::menu_order(&codes);
++    }
+     let model = transcription_models::definition(ui.settings.transcription.model);
+     for code in model.language_choices() {
+         if !codes.contains(&code) {
+@@ -467,6 +470,12 @@ pub(super) fn choose_language(ui: &mut Ui, language: &str) {
+     if current.language == language {
+         return;
+     }
++    // 网易内核：语言直接存进 settings.transcription.language（云端按它设 sourceLanguage），
++    // 不经过本地模型选择/校验/下载。
++    if crate::transcription::engine::netease::ui_enabled() {
++        ui.update(|settings| settings.transcription.language = language.to_owned());
++        return;
++    }
+     let current_model = transcription_models::definition(current.model);
+     if current_model.supports_language(language) {
+         ui.send(Request::ChooseModel {
+diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
+index ae7f78a..698d38a 100644
+--- a/src/rune_ui/sidebar.rs
++++ b/src/rune_ui/sidebar.rs
+@@ -109,17 +109,24 @@ impl Pane {
+             Pane::Shortcuts => shortcuts::available(ui),
+             Pane::HudLab | Pane::Activity => false,
+             // Labs › Modes editor; scenes render the pane without the lab.
+-            Pane::Modes => ui.settings.labs.modes_editor,
++            Pane::Modes => {
++                ui.settings.labs.modes_editor && !crate::transcription::engine::netease::ui_enabled()
++            }
+             // An ordinary item on every OS even while off: the pane itself
+             // offers to turn it on. Hidden only when an organization locks it.
+             Pane::Meetings => {
+                 caps.meetings
++                    && !crate::transcription::engine::netease::ui_enabled()
+                     && !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+             }
+             // On from Labs (dev builds), or while its driver is installed.
+-            Pane::VoiceFilter => caps.fun && fun::running(ui),
++            Pane::VoiceFilter => {
++                caps.fun && fun::running(ui) && !crate::transcription::engine::netease::ui_enabled()
++            }
+             #[cfg(hex_capture)]
+-            Pane::Annotate => ui.platform.scrawl.is_some(),
++            Pane::Annotate => {
++                ui.platform.scrawl.is_some() && !crate::transcription::engine::netease::ui_enabled()
++            }
+             // Only where dev's unified capture folds into Labs › Screenshots,
+             // saved on. It reads the Lab's saved switch rather than
+             // `capture.enabled`, and needs Scrawl like Annotate does.
+@@ -367,18 +374,12 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
+             }
+         },
+     );
+-    // 网易版没有实验室和新功能入口：侧栏只列 main_panes 里的通用与历史记录。
+-    let tail: Vec<El> = if crate::transcription::engine::netease::ui_enabled() {
+-        Vec::new()
+-    } else {
+-        let whats_new = pane_slot(ui, p, Pane::WhatsNew);
+-        // Labs › New settings window: Labs goes last, as in the design.
+-        let mut tail = vec![labs_slot, whats_new];
+-        if p.rows_v2 {
+-            tail.reverse();
+-        }
+-        tail
+-    };
++    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
++    // Labs › New settings window: Labs goes last, as in the design.
++    let mut tail = vec![labs_slot, whats_new];
++    if p.rows_v2 {
++        tail.reverse();
++    }
+     let nav = lists::source_list(col().key("nav"))
+         .children(
+             labs::main_panes(ui)
+@@ -671,9 +672,7 @@ const OPENCODE_URL: &str = "https://opencode.ai";
+ /// processing off does not show it at all. Labs › New settings window sets
+ /// the whole line alike.
+ fn built_with_opencode(p: Paint) -> Option<El> {
+-    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing)
+-        || crate::transcription::engine::netease::ui_enabled()
+-    {
++    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
+         return None;
+     }
+     let c = &p.k.c;
+@@ -732,8 +731,7 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
+ 
+ /// Published releases can link to their notes; test builds keep their badge.
+ fn version_line(ui: &Ui, p: Paint, version: El) -> El {
+-    // 网易版：发行说明链到上游 anoma.ly，不显示。
+-    if let Some(url) = release_notes_url(ui).filter(|_| !crate::transcription::engine::netease::ui_enabled()) {
++    if let Some(url) = release_notes_url(ui) {
+         return version
+             .key("release-notes")
+             .role("link")
+diff --git a/src/transcription/file_transcript.rs b/src/transcription/file_transcript.rs
+index 50502ad..e4f8cc9 100644
+--- a/src/transcription/file_transcript.rs
++++ b/src/transcription/file_transcript.rs
+@@ -156,7 +156,9 @@ pub fn transcribe_audio_file(
+     }
+     check_extension(source)?;
+     let model = validate(&selection).map_err(model_unavailable)?;
+-    if !is_installed(&model, &selection.language) {
++    if !crate::transcription::engine::netease::ui_enabled()
++        && !is_installed(&model, &selection.language)
++    {
+         return Err(model_unavailable(format!(
+             "{} is not installed; choose another model or install it",
+             model.name
+diff --git a/src/transcription/models.rs b/src/transcription/models.rs
+index 95e2ce8..7796ae4 100644
+--- a/src/transcription/models.rs
++++ b/src/transcription/models.rs
+@@ -420,6 +420,10 @@ pub(crate) fn validate_where(
+         bail!("unsupported transcription language: {}", selection.language);
+     }
+     let model = definition(selection.model);
++    // 网易内核不跑本地模型：语言由云端识别，不受所选本地模型的语种表限制。
++    if crate::transcription::engine::netease::ui_enabled() {
++        return Ok(model);
++    }
+     if !model.available_where(k_quants, parakeet_ultra) {
+         bail!("{} is unavailable", model.name);
+     }
+diff --git a/src/transcription/preparation.rs b/src/transcription/preparation.rs
+index 70a8585..be8b127 100644
+--- a/src/transcription/preparation.rs
++++ b/src/transcription/preparation.rs
+@@ -208,6 +208,10 @@ fn prepare_selection(
+         Ok(())
+     };
+     (|| -> color_eyre::Result<()> {
++        // 网易内核不跑本地模型：准备阶段直接成功，不校验、不下载、不预热。
++        if crate::transcription::engine::netease::ui_enabled() {
++            return Ok(());
++        }
+         let model = crate::transcription::models::validate(selection)?;
+         if model.runtime.is_gguf() {
+             if installed_only {

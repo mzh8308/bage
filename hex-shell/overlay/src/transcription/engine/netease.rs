@@ -401,10 +401,25 @@ mod service {
         }
     }
 
+    /// Hex 的听写语言 → 网易 `utterance.start` 的 `sourceLanguage`：
+    /// `auto` / 空 → `AUTO`，其余取主语言子标签（`zh-CN` → `zh`）。
+    fn source_language() -> String {
+        let (_, selection) = crate::app_settings::transcription_selection();
+        let tag = selection.language.trim();
+        if tag.is_empty() || tag.eq_ignore_ascii_case("auto") {
+            "AUTO".to_string()
+        } else {
+            tag.split(['-', '_']).next().unwrap_or(tag).to_ascii_lowercase()
+        }
+    }
+
     /// 发 `utterance.start`。口述模式：服务端先回识别结果，再回润色后的文字。
     async fn start(session: &mut RealtimeSession) -> Outcome<()> {
-        let payload =
+        let language = source_language();
+        let mut payload =
             StartPayload::new(Operation::Polish, None).map_err(|error| error.to_string())?;
+        payload.source_language = language.clone();
+        tracing::info!(source_language = %language, "netease utterance.start");
         session
             .start_utterance(payload)
             .await

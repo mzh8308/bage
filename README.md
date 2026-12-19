@@ -2,7 +2,8 @@
 
 把 [anomalyco/hex](https://github.com/anomalyco/hex) 的界面（Rune / wgpu，原生 Rust）原样保留，
 内核换成**网易叭哥说的云端实时语音**：不在本地跑任何语音模型，不下载模型，打开即用、登录即说。
-日常中文语音输入：听写、自动粘贴、历史记录、替换词、词典/热词、实时文字，以及翻译与问答（规划中）。
+日常中文语音输入：听写、自动粘贴、历史记录、替换词、词汇表/热词（规划中）、实时文字、中文字形/中英间距，以及翻译与问答（规划中）。
+原版 Hex 的界面功能尽量保留（输出页、实验室、新功能、助手卡等）；只隐藏依赖本地模型或未适配的部分（语音模型选择、GPU/CPU 引擎、会议、Annotate）。
 
 仓库里**不保存 Hex 源码**：每次 CI 按固定上游 commit 拉取，叠加 `hex-shell/overlay/` 与
 `hex-shell/patches/*.patch` 后编译。上游升级 = 改一个 commit 号 + 验补丁。
@@ -24,7 +25,8 @@
 │   │   ├── 0001-netease-engine.patch        # 引擎接入：转写走网易，堵死本地模型加载
 │   │   ├── 0002-netease-ui.patch            # 界面：网易账号行、按网易能力裁剪
 │   │   ├── 0003-netease-updates-live.patch  # 应用内更新指向本仓清单；实时文字
-│   │   └── 0004-netease-live-text-toggle.patch  # 实时文字恢复为开关
+│   │   ├── 0004-netease-live-text-toggle.patch  # 实时文字恢复为开关
+│   │   └── 0005-netease-restore-stock-features.patch  # 恢复原版功能（输出页、实验室、新功能、语言/中文字形接网易、词汇表行、助手卡、页脚；只隐藏本地模型/会议/Annotate）
 │   ├── upstream-ref.txt             # 上游 anomalyco/hex 的 pin（commit SHA）
 │   ├── netease-baseline.json        # 网易官方更新日志 / 安装包的基线（每日核对）
 │   ├── netease_check.py             # 对比网易更新源与基线

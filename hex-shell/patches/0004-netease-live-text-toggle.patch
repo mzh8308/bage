@@ -1,0 +1,49 @@
+diff --git a/src/labs/gates.rs b/src/labs/gates.rs
+index 306592b..ea21712 100644
+--- a/src/labs/gates.rs
++++ b/src/labs/gates.rs
+@@ -6,8 +6,7 @@ use super::*;
+ 
+ /// Live text: provisional words beside the HUD (read as each dictation starts).
+ pub fn live_text() -> bool {
+-    // 网易版：实时字幕默认开启（Labs 面板已隐藏，用户没有开关可点）。
+-    crate::transcription::engine::netease::ui_enabled() || feature_on(Feature::LiveText)
++    feature_on(Feature::LiveText)
+ }
+ 
+ /// A shorter lookahead for live text, so its words appear sooner (Parakeet
+diff --git a/src/rune_ui/general/netease_account.rs b/src/rune_ui/general/netease_account.rs
+index e4348df..a887a23 100644
+--- a/src/rune_ui/general/netease_account.rs
++++ b/src/rune_ui/general/netease_account.rs
+@@ -7,9 +7,30 @@ use super::*;
+ /// 保留听写快捷键等前面的行，只把语言/语音模型两行换成账号行。
+ pub(super) fn rows(ui: &Ui, p: Paint, mut rows: Vec<CardRow>) -> Vec<CardRow> {
+     rows.push(row(ui, p));
++    rows.push(live_text_row(ui, p));
+     rows
+ }
+ 
++/// 实时文字（听写时在录音指示器旁滚动显示识别中的文字）。上游在“实验室”里开关，
++/// 默认关；网易版隐藏了实验室，所以把同一个 `labs.live_text` 开关放到通用页。
++fn live_text_row(ui: &Ui, p: Paint) -> CardRow {
++    icon_toggle_row(
++        p,
++        "netease-live-text",
++        &WAVE,
++        tr("Live text"),
++        Some(tr(
++            "Show your words next to the small recording indicator (Dictation HUD) as you speak, before the text is pasted",
++        )),
++        ui.settings.labs.live_text,
++        |ui: &mut Ui| {
++            let on = !ui.settings.labs.live_text;
++            ui.update(|settings| crate::labs::Feature::LiveText.set(settings, on));
++        },
++    )
++    .into()
++}
++
+ fn row(ui: &Ui, p: Paint) -> CardRow {
+     let press = |ui: &mut Ui, _: &mut Tx| {
+         #[cfg(target_os = "windows")]

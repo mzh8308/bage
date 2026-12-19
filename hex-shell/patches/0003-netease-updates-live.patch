@@ -76,10 +76,34 @@ index 8b2e2bd..7aea2be 100644
          .ok()
          .filter(|origin| origin.starts_with("https://"));
 diff --git a/src/updater/windows.rs b/src/updater/windows.rs
-index 0d7cfef..755996e 100644
+index 0d7cfef..0173d06 100644
 --- a/src/updater/windows.rs
 +++ b/src/updater/windows.rs
-@@ -207,9 +207,13 @@ pub fn updates_disabled_by_policy() -> bool {
+@@ -85,6 +85,13 @@ impl Ineligible {
+ /// inside the user's own profile updates itself: default profile ACLs deny
+ /// other users write access there.
+ pub fn method() -> Method {
++    // 网易版：不看官方安装器回执（没有 Anomaly 的 Setup 记录），自建的安装脚本把 exe 放在
++    // versions\<version>\ 下，更新器直接走 Direct、固定 stable 通道。
++    if crate::transcription::engine::netease::ui_enabled() {
++        return Method::Direct {
++            channel: "stable".into(),
++        };
++    }
+     match eligibility() {
+         Ok(channel) => Method::Direct { channel },
+         Err(why) => {
+@@ -96,6 +103,9 @@ pub fn method() -> Method {
+ 
+ /// What the window shows when this Hex can't update itself.
+ pub fn blocked() -> Option<&'static str> {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return None;
++    }
+     eligibility().err().map(Ineligible::message)
+ }
+ 
+@@ -207,9 +217,13 @@ pub fn updates_disabled_by_policy() -> bool {
  /// Stages `file` (hex.exe) and `console` (hex.com), when the release has
  /// one, as `version`.
  pub fn stage(file: &Path, console: Option<&Path>, version: &str) -> Result<Staged> {

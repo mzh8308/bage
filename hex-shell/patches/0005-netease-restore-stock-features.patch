@@ -390,7 +390,7 @@ index 2702748..572ace6 100644
          .map(|(code, _)| *code)
          .collect();
 +    if crate::transcription::engine::netease::ui_enabled() {
-+        return transcription_models::menu_order(&codes);
++        return vec![crate::transcription::models::AUTO_LANGUAGE];
 +    }
      let model = transcription_models::definition(ui.settings.transcription.model);
      for code in model.language_choices() {

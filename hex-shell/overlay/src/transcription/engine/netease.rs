@@ -754,16 +754,13 @@ mod service {
         Ok(bageshuo_rs::api::client::parse_target_languages(&value))
     }
 
-    /// Hex 的听写语言 → 网易 `utterance.start` 的 `sourceLanguage`：
-    /// `auto` / 空 → `AUTO`，其余取主语言子标签（`zh-CN` → `zh`）。
+    /// 网易 `utterance.start` 的 `sourceLanguage`：固定 `AUTO`（对齐官方两端不锁语种的行为）。
     fn source_language() -> String {
-        let (_, selection) = crate::app_settings::transcription_selection();
-        let tag = selection.language.trim();
-        if tag.is_empty() || tag.eq_ignore_ascii_case("auto") {
-            "AUTO".to_string()
-        } else {
-            tag.split(['-', '_']).next().unwrap_or(tag).to_ascii_lowercase()
-        }
+        // 对齐官方行为：官方电脑端 1.3.2 的 buildStartPayload() 写死
+        // sourceLanguage:"AUTO"，官方手机端更是完全不发该字段——两端都不锁语种，
+        // 让云端按音频自动判断。此处若按 UI 选择下发 zh/ja 等会干扰云端检测，
+        // 导致"哈基米曼波"这类空耳串被判成韩语。故固定返回 AUTO。
+        "AUTO".to_string()
     }
 
     /// 发 `utterance.start`：口述走 `POLISH`，翻译走 `TRANSLATE` + `targetLanguage`，

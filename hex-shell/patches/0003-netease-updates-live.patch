@@ -1,0 +1,98 @@
+diff --git a/src/labs/gates.rs b/src/labs/gates.rs
+index ea21712..306592b 100644
+--- a/src/labs/gates.rs
++++ b/src/labs/gates.rs
+@@ -6,7 +6,8 @@ use super::*;
+ 
+ /// Live text: provisional words beside the HUD (read as each dictation starts).
+ pub fn live_text() -> bool {
+-    feature_on(Feature::LiveText)
++    // 网易版：实时字幕默认开启（Labs 面板已隐藏，用户没有开关可点）。
++    crate::transcription::engine::netease::ui_enabled() || feature_on(Feature::LiveText)
+ }
+ 
+ /// A shorter lookahead for live text, so its words appear sooner (Parakeet
+diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
+index 5b57c3f..233d281 100644
+--- a/src/rune_ui/general.rs
++++ b/src/rune_ui/general.rs
+@@ -1099,9 +1099,9 @@ pub(super) fn application(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow
+         },
+         layer,
+     ));
+-    if s::updates_itself(ui) && v2 {
++    if !crate::transcription::engine::netease::ui_enabled() && s::updates_itself(ui) && v2 {
+         rows.push(page_v2::dev_builds_row(ui, p));
+-    } else if s::updates_itself(ui) {
++    } else if !crate::transcription::engine::netease::ui_enabled() && s::updates_itself(ui) {
+         let shown = settings
+             .updates
+             .channel
+diff --git a/src/updater.rs b/src/updater.rs
+index 8b2e2bd..7aea2be 100644
+--- a/src/updater.rs
++++ b/src/updater.rs
+@@ -49,6 +49,11 @@ pub(crate) use presentation::{UpdateOffer, offer, offer_hold};
+ const APP: &str = "hex";
+ const ARTIFACT: &str = "desktop";
+ const ORIGIN: &str = "https://anoma.ly/release";
++/// 网易版的应用内更新清单：本仓的滚动 Release `stable-manifest` 里的 stable.json，
++/// 每次 hex-shell.yml 构建成功后覆盖；清单里的下载地址指向同一台 github.com 上的
++/// `net-<version>` Release。上游的 anoma.ly 清单是给官方签名构建用的，网易版不能用。
++const NETEASE_MANIFEST: &str =
++    "https://github.com/mzh8308/bage/releases/download/stable-manifest/stable.json";
+ const STARTUP_DELAY: Duration = Duration::from_secs(10);
+ const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+ /// Dev builds land on every push to dev, so the Dev channel checks often.
+@@ -844,8 +849,18 @@ fn check(
+     // Read each check, so a change from the window or `hex settings` applies
+     // at the next one.
+     let setting = AppSettings::saved_update_channel();
+-    let home = home_channel(method, BUILD_CHANNEL, crate::VERSION);
+-    let channel = channel(method, setting, &home);
++    // 网易版只有 stable 一条通道：版本号是 <上游版本>-net.<run>，清单也是本仓的。
++    let netease = crate::transcription::engine::netease::ui_enabled();
++    let home = if netease {
++        "stable".to_string()
++    } else {
++        home_channel(method, BUILD_CHANNEL, crate::VERSION)
++    };
++    let channel = if netease {
++        "stable".to_string()
++    } else {
++        channel(method, setting, &home)
++    };
+     let user_agent = transport::user_agent(&home, crate::VERSION);
+     lock(&shared.core).last_check = Some((channel.clone(), std::time::Instant::now()));
+     let manifest_url = manifest_url(&channel);
+@@ -1080,6 +1095,9 @@ fn replaces_staged(decision: &Decision, staged_sha256: &str) -> bool {
+ /// origin, for local tests against a fixture service. Nothing defaults to the
+ /// service's dev stage, which only tests the service itself.
+ fn manifest_url(channel: &str) -> String {
++    if crate::transcription::engine::netease::ui_enabled() {
++        return NETEASE_MANIFEST.to_string();
++    }
+     let origin = std::env::var("HEX_RELEASE_BASE_URL")
+         .ok()
+         .filter(|origin| origin.starts_with("https://"));
+diff --git a/src/updater/windows.rs b/src/updater/windows.rs
+index 0d7cfef..755996e 100644
+--- a/src/updater/windows.rs
++++ b/src/updater/windows.rs
+@@ -207,9 +207,13 @@ pub fn updates_disabled_by_policy() -> bool {
+ /// Stages `file` (hex.exe) and `console` (hex.com), when the release has
+ /// one, as `version`.
+ pub fn stage(file: &Path, console: Option<&Path>, version: &str) -> Result<Staged> {
+-    verify_authenticode(file, AUTHENTICODE_SIGNER)?;
+-    if let Some(console) = console {
+-        verify_authenticode(console, AUTHENTICODE_SIGNER)?;
++    // 网易版的构建由本仓 CI 产出、没有 Anomaly 的 Authenticode 签名；完整性由更新清单里
++    // 的 SHA-256 保证（transport::download 先校验再进 stage），这里跳过签名检查。
++    if !crate::transcription::engine::netease::ui_enabled() {
++        verify_authenticode(file, AUTHENTICODE_SIGNER)?;
++        if let Some(console) = console {
++            verify_authenticode(console, AUTHENTICODE_SIGNER)?;
++        }
+     }
+     let support = crate::app_paths::support_dir()?;
+     let lock = OpenOptions::new()

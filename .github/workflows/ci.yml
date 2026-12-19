@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -30,8 +30,6 @@ jobs:
         run: cargo fmt --all --manifest-path bageshuo-rs/Cargo.toml -- --check
       - name: rustfmt (bageshuo-native)
         run: cargo fmt --all --manifest-path bageshuo-native/Cargo.toml -- --check
-      - name: rustfmt (bageshuo-gpui)
-        run: cargo fmt --all --manifest-path bageshuo-gpui/Cargo.toml -- --check
 
   test-windows:
     name: test (windows)
@@ -49,76 +47,3 @@ jobs:
         run: cargo test --manifest-path bageshuo-rs/Cargo.toml --all-targets
       - name: cargo clippy
         run: cargo clippy --manifest-path bageshuo-rs/Cargo.toml --all-targets -- -D warnings
-
-  test-gpui-windows:
-    name: test gpui (windows)
-    needs: fmt
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: bageshuo-gpui -> target
-      - name: cargo test (bageshuo-gpui)
-        run: cargo test --manifest-path bageshuo-gpui/Cargo.toml --all-targets
-      - name: cargo clippy (bageshuo-gpui)
-        run: cargo clippy --manifest-path bageshuo-gpui/Cargo.toml --all-targets
-
-  build-gpui-windows:
-    name: build gpui (windows)
-    needs: test-gpui-windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: bageshuo-gpui -> target
-      - name: cargo build release (bageshuo-gpui)
-        env:
-          # 静态链接 MSVC CRT：干净 Windows 机器无需预装 VC++ 运行库即可运行。
-          RUSTFLAGS: "-C target-feature=+crt-static"
-        run: cargo build --release --locked --manifest-path bageshuo-gpui/Cargo.toml
-      - name: package portable zip
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item bageshuo-gpui/target/release/bageshuo.exe dist/bageshuo.exe
-          Copy-Item bageshuo-gpui/installer/README.txt dist/README.txt
-          Compress-Archive -Path dist/bageshuo.exe, dist/README.txt -DestinationPath dist/bageshuo-windows-x64-portable.zip -Force
-      - name: build NSIS installer
-        shell: pwsh
-        run: |
-          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
-          if (-not $makensis) {
-            $candidate = "C:\Program Files (x86)\NSIS\makensis.exe"
-            if (Test-Path $candidate) {
-              $makensis = $candidate
-            } else {
-              choco install nsis -y --no-progress
-              $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
-            }
-          } else {
-            $makensis = $makensis.Source
-          }
-          & $makensis bageshuo-gpui/installer/bageshuo.nsi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bageshuo-gpui-windows
-          path: |
-            bageshuo-gpui/target/release/bageshuo.exe
-            dist/bageshuo-windows-x64-portable.zip
-            dist/bageshuo-setup-x64.exe
-          if-no-files-found: error
-          retention-days: 14
-      - name: create GitHub release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/bageshuo-windows-x64-portable.zip
-            dist/bageshuo-setup-x64.exe
-          generate_release_notes: true

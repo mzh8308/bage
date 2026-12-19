@@ -38,15 +38,14 @@
 │   └── install-netease.ps1          # 安装到可应用内更新的布局（versions\<ver>\ + 回执）
 ├── bageshuo-rs/                     # 网易叭哥说核心库：配置 / SQLite / 票据签名 / WS 协议 / 会话
 ├── bageshuo-login/                  # WebView2 登录窗口（tao + wry），取登录页 Cookie
-├── bageshuo-gpui/                   # 网易叭哥说 GPUI 原生桌面版（独立成品，见下文）
 ├── bageshuo-native/                 # wry 原生 WebView2 壳（对照用）
 ├── rune-poc/  rune-green/           # 早期 Rune 复刻验证（历史归档）
 ├── reference/                       # 原版调研资料（文档 / 素材 / 数据形状）
-├── docs/                            # GPUI 版规划
+├── docs/                            # 早期规划文档（归档）
 └── .github/workflows/
     ├── hex-shell.yml                # 构建 Hex 网易版 + 发布 Release 与更新清单
     ├── hex-shell-sync.yml           # 每日：上游 Hex 同步 + 网易更新源核对
-    └── ci.yml                       # bageshuo-rs / bageshuo-gpui 的 fmt、test、clippy、打包
+    └── ci.yml                       # bageshuo-rs / bageshuo-native 的 fmt、test、clippy
 ```
 
 ## 构建（全部走 GitHub Actions）
@@ -131,10 +130,3 @@ powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps
 - Hex 设置/历史/日志：`%APPDATA%\hex`（日志在 `%LOCALAPPDATA%\hex\logs`，可用 `hex logs` 查看）
 - 网易登录态与配置：`%APPDATA%\com.bageshuo\bageshuo-settings-v2.json`（`login.cookies`）
 - 本地 API：`%APPDATA%\hex\local-api.json`（`/health`、`/dictations`、`/transcriptions` 等，供脚本驱动）
-
-## 网易叭哥说 GPUI 原生版（`bageshuo-gpui` + `bageshuo-rs`）
-
-与 Hex 壳并存的独立成品：GPUI 0.2 原生界面（首页 / 历史 / 词典 / 使用情况 / 设置 / 账户 / 权限 /
-快捷键录制），听写、翻译、问答链路（全局热键 → 音频采集 → WebSocket → 润色/翻译 → 自动粘贴 →
-落历史）已接通，配置与 `bageshuo-settings-v2.json` 兼容。`ci.yml` 负责其 fmt / test / clippy /
-release 构建与 NSIS 安装包（`bageshuo-setup-x64.exe`、绿色版 zip），打 tag 发布 Release。

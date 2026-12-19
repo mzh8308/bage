@@ -1,13 +1,14 @@
 ; Per-user Windows installer for Hex (网易叭哥说 kernel build).
+; 可选择安装目录；默认 %APPDATA%\hex。
 ; Installs the same managed layout the updater (src/updater/windows.rs) expects:
 ;
-;   %APPDATA%\hex\versions\<version>\hex.exe
-;   %APPDATA%\hex\versions\<version>\hex.com  (console entry point)
-;   %APPDATA%\hex\bin\hex.com  (on the user's PATH)
-;   %APPDATA%\hex\current-version
-;   %APPDATA%\hex\install.json  (the direct-install receipt)
-;   %APPDATA%\hex\THIRD_PARTY_NOTICES.md
-;   Start Menu\Programs\Hex.lnk  (description "Hex managed install")
+;   <install dir>\versions\<version>\hex.exe  (default %APPDATA%\hex)
+;   <install dir>\versions\<version>\hex.com  (console entry point)
+;   <install dir>\bin\hex.com  (on the user's PATH)
+;   <install dir>\current-version
+;   <install dir>\install.json  (the direct-install receipt)
+;   <install dir>\THIRD_PARTY_NOTICES.md
+;   Start Menu\Programs\Hex.lnk + Desktop\Hex.lnk  (description "Hex managed install")
 ;
 ; Uninstaller lives outside versions\ because self-updates prune old version dirs.
 ; Settings, logs, history stay on uninstall.
@@ -51,8 +52,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed={#AllowedArchitectures}
 ArchitecturesInstallIn64BitMode={#AllowedArchitectures}
 DefaultDirName={userappdata}\hex
-DisableDirPage=yes
-UsePreviousAppDir=no
+DisableDirPage=no
+UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableWelcomePage=yes
@@ -80,6 +81,7 @@ Source: "{#Icon}"; DestDir: "{app}\uninstall"; DestName: "hex.ico"; Flags: ignor
 
 [Icons]
 Name: "{userprograms}\Hex"; Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; WorkingDir: "{%USERPROFILE|{app}}"; Comment: "Hex managed install"
+Name: "{userdesktop}\Hex"; Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; WorkingDir: "{%USERPROFILE|{app}}"; Comment: "Hex managed install"
 
 [Run]
 Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; Description: "Open Hex"; Flags: postinstall nowait skipifsilent

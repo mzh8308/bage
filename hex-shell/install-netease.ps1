@@ -1,12 +1,13 @@
 ﻿# 把网易版 hex.exe 安装成「可应用内更新」的布局（与上游 Setup.exe 的布局一致）：
-#   %APPDATA%\hex\versions\<version>\hex.exe   （hex.exe --version 报的版本号）
-#   %APPDATA%\hex\current-version              （一行版本号）
-#   %APPDATA%\hex\install.json                 （direct 安装回执，更新器认这个）
-#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Hex.lnk
+#   <安装目录>\versions\<version>\hex.exe   （默认安装目录 %APPDATA%\hex；可用 -InstallDir 指定）
+#   <安装目录>\current-version              （一行版本号）
+#   <安装目录>\install.json                 （direct 安装回执，更新器认这个）
+#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Hex.lnk 与 桌面\Hex.lnk
 #
 # 用法（在仓库根目录）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Exe <hex.exe 路径>
-#   powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release   # 从本仓最新 net-* Release 下载
+#   powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release   # 从本仓最新 v* / net-* Release 下载
+#   powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release -InstallDir "D:\Apps\Hex"
 #
 # 之后 Hex 的更新器（0003 补丁：清单指向本仓 stable-manifest/stable.json）就能自己下载、
 # 校验 sha256、放进 versions\<新版本>，点“重启以更新”即可换到新版本。
@@ -14,11 +15,12 @@
 param(
     [string]$Exe = "",
     [switch]$Release,
-    [string]$Repo = "mzh8308/bage"
+    [string]$Repo = "mzh8308/bage",
+    [string]$InstallDir = ""
 )
 
 $ErrorActionPreference = "Stop"
-$support = Join-Path $env:APPDATA "hex"
+$support = if ($InstallDir) { $InstallDir } else { Join-Path $env:APPDATA "hex" }
 New-Item -ItemType Directory -Force -Path $support | Out-Null
 
 if ($Release) {
@@ -67,6 +69,18 @@ $lnk.Arguments = "app"
 $lnk.WorkingDirectory = $env:USERPROFILE
 $lnk.IconLocation = "$target,0"
 $lnk.Save()
+
+# 桌面快捷方式（更新器换版本时会一并改指向新版本）。
+$desktop = [Environment]::GetFolderPath("Desktop")
+if ($desktop) {
+    $dlnk = $shell.CreateShortcut((Join-Path $desktop "Hex.lnk"))
+    $dlnk.TargetPath = $target
+    $dlnk.Arguments = "app"
+    $dlnk.WorkingDirectory = $env:USERPROFILE
+    $dlnk.IconLocation = "$target,0"
+    $dlnk.Description = "Hex managed install"
+    $dlnk.Save()
+}
 
 Write-Host "installed Hex NetEase $version -> $target"
 Write-Host "receipt: $(Join-Path $support 'install.json')"

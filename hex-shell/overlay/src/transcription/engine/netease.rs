@@ -30,9 +30,52 @@ const CUT_WINDOW: usize = 2 * 16_000;
 
 pub(crate) use bageshuo_rs::api::client::TargetLanguage;
 pub(crate) use service::{
-    NeteaseStream, account_label, arm_mode, clear_mode, enabled, ensure_login, hot_words,
-    set_target_language, switch_account, target_language, target_languages, transcribe_whole,
+    NeteaseStream, account_label, apply_punctuation_preferences, arm_mode, clear_mode, enabled,
+    ensure_login, hot_words, punctuation_to_space, remove_trailing_period, set_punctuation_to_space,
+    set_remove_trailing_period, set_target_language, set_whisper_mode, switch_account,
+    target_language, target_languages, transcribe_whole, whisper_mode,
 };
+
+/// 小声拾音（`whisperMode`）的客户端音频处理：噪声门 + 自适应增益 + 软限幅。
+/// 每 40 ms（640 采样）估一次能量，低于门限直接压低，高于门限把音量拉到
+/// 目标 RMS；增益按块平滑，避免呼吸噪声被突然放大。实时流与整段补传共用。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) struct QuietPickup {
+    gain: f32,
+}
+
+impl Default for QuietPickup {
+    fn default() -> Self {
+        Self { gain: 1.0 }
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl QuietPickup {
+    const TARGET_RMS: f32 = 0.08;
+    const NOISE_FLOOR: f32 = 0.0015;
+    const MAX_GAIN: f32 = 12.0;
+
+    pub(crate) fn process(&mut self, samples: &mut [f32]) {
+        for block in samples.chunks_mut(FRAME_SAMPLES) {
+            if block.is_empty() {
+                continue;
+            }
+            let energy: f32 = block.iter().map(|sample| sample * sample).sum();
+            let rms = (energy / block.len() as f32).sqrt();
+            let target = if rms < Self::NOISE_FLOOR {
+                0.15
+            } else {
+                (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN)
+            };
+            let rate = if target > self.gain { 0.25 } else { 0.08 };
+            self.gain += (target - self.gain) * rate;
+            for sample in block.iter_mut() {
+                *sample = (*sample * self.gain).clamp(-1.0, 1.0);
+            }
+        }
+    }
+}
 
 /// 网易实时语音单次请求的模式。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -301,6 +344,112 @@ mod service {
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
+    }
+
+    fn bool_at(root: &serde_json::Value, path: &[&str]) -> Option<bool> {
+        let mut value = root;
+        for key in path {
+            value = value.get(*key)?;
+        }
+        value.as_bool()
+    }
+
+    fn write_setting_bool(key: &str, value: bool) {
+        let Ok(store) = SettingsStore::with_default_dir() else {
+            return;
+        };
+        let mut root = store.load_raw_json();
+        if root.get("settings").and_then(|value| value.as_object()).is_none() {
+            root["settings"] = serde_json::json!({});
+        }
+        if let Some(settings) = root.get_mut("settings").and_then(|value| value.as_object_mut()) {
+            settings.insert(key.to_string(), serde_json::Value::Bool(value));
+        }
+        if let Err(error) = store.save_raw_json(&root) {
+            tracing::warn!(%error, key, "could not save NetEase preference");
+        }
+    }
+
+    /// 小声拾音：识别前先放大小声说话并压低底噪；默认关。
+    pub(crate) fn whisper_mode() -> bool {
+        bool_at(&saved_settings(), &["settings", "whisperMode"]).unwrap_or(false)
+    }
+
+    pub(crate) fn set_whisper_mode(on: bool) {
+        write_setting_bool("whisperMode", on);
+    }
+
+    /// 去掉听写末尾的句号（保留问号、感叹号和省略号）；默认关。
+    pub(crate) fn remove_trailing_period() -> bool {
+        bool_at(&saved_settings(), &["settings", "removeTrailingPeriod"]).unwrap_or(false)
+    }
+
+    pub(crate) fn set_remove_trailing_period(on: bool) {
+        write_setting_bool("removeTrailingPeriod", on);
+    }
+
+    /// 把识别结果里的标点替换成空格；默认关。
+    pub(crate) fn punctuation_to_space() -> bool {
+        bool_at(&saved_settings(), &["settings", "punctuationToSpace"]).unwrap_or(false)
+    }
+
+    pub(crate) fn set_punctuation_to_space(on: bool) {
+        write_setting_bool("punctuationToSpace", on);
+    }
+
+    fn strip_trailing_period(text: &str) -> String {
+        let trimmed = text.trim();
+        if trimmed.is_empty()
+            || trimmed.ends_with("...")
+            || trimmed.ends_with('…')
+        {
+            return text.to_string();
+        }
+        trimmed
+            .trim_end_matches(['.', '。', '．'])
+            .trim_end()
+            .to_string()
+    }
+
+    fn spaces_for_punctuation(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut last_space = false;
+        for character in text.chars() {
+            let mapped = match character {
+                '，' | '。' | '！' | '？' | '；' | '：' | '、' | '．' | ',' | '.' | '!' | '?'
+                | ';' | ':' => ' ',
+                other => other,
+            };
+            if mapped == ' ' || mapped.is_whitespace() {
+                if !last_space && !out.is_empty() {
+                    out.push(' ');
+                    last_space = true;
+                }
+            } else {
+                out.push(mapped);
+                last_space = false;
+            }
+        }
+        out.trim().to_string()
+    }
+
+    /// 按网易共享配置里的两个标点偏好处理最终识别文本：先去掉句末标点，
+    /// 再把标点换成空格（如果开启）。
+    pub(crate) fn apply_punctuation_preferences(text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let saved = saved_settings();
+        let remove = bool_at(&saved, &["settings", "removeTrailingPeriod"]).unwrap_or(false);
+        let to_space = bool_at(&saved, &["settings", "punctuationToSpace"]).unwrap_or(false);
+        let mut out = text.to_string();
+        if remove {
+            out = strip_trailing_period(&out);
+        }
+        if to_space {
+            out = spaces_for_punctuation(&out);
+        }
+        out
     }
 
     /// 本机已有的叭哥说配置原样读出来（与原版、GPUI 版共用
@@ -1098,6 +1247,13 @@ mod service {
         let mut warm: Option<RealtimeSession> = None;
         let mut texts: Vec<String> = Vec::new();
         let mode = take_mode();
+        let clip = if whisper_mode() {
+            let mut clip = clip;
+            super::QuietPickup::default().process(&mut clip);
+            clip
+        } else {
+            clip
+        };
         for piece in pieces(&clip) {
             let text = upload(piece, credentials, &mut warm, &mode).await?;
             if !text.trim().is_empty() {
@@ -1116,6 +1272,7 @@ mod service {
         audio: UnboundedSender<Feed>,
         shared: Arc<Shared>,
         reply: mpsc::Receiver<Outcome<String>>,
+        quiet: Option<super::QuietPickup>,
     }
 
     impl NeteaseStream {
@@ -1134,6 +1291,7 @@ mod service {
                 audio,
                 shared,
                 reply: replies,
+                quiet: whisper_mode().then(super::QuietPickup::default),
             })
         }
     }
@@ -1143,8 +1301,12 @@ mod service {
             if let Some(failure) = self.shared.failure() {
                 return Err(failure);
             }
+            let mut samples = samples.to_vec();
+            if let Some(quiet) = &mut self.quiet {
+                quiet.process(&mut samples);
+            }
             self.audio
-                .send(Feed::Samples(samples.to_vec()))
+                .send(Feed::Samples(samples))
                 .map_err(|_| "语音服务已停止".to_string())
         }
 
@@ -1237,6 +1399,29 @@ mod service {
             Err(RecvTimeoutError::Disconnected) => Err("语音服务已停止".into()),
         }
     }
+
+    #[cfg(test)]
+    mod punctuation_tests {
+        use super::{spaces_for_punctuation, strip_trailing_period};
+
+        #[test]
+        fn trailing_period_removal_keeps_questions_exclamations_and_ellipsis() {
+            assert_eq!(strip_trailing_period("你好。"), "你好");
+            assert_eq!(strip_trailing_period("hello."), "hello");
+            assert_eq!(strip_trailing_period("你好？"), "你好？");
+            assert_eq!(strip_trailing_period("真的吗！"), "真的吗！");
+            assert_eq!(strip_trailing_period("等等..."), "等等...");
+            assert_eq!(strip_trailing_period("等等…"), "等等…");
+        }
+
+        #[test]
+        fn punctuation_to_spaces_replaces_marks_and_collapses_spaces() {
+            assert_eq!(spaces_for_punctuation("你好，世界。"), "你好 世界");
+            assert_eq!(spaces_for_punctuation("一、二；三：四"), "一 二 三 四");
+            assert_eq!(spaces_for_punctuation("Wait, what? Yes!"), "Wait what Yes");
+            assert_eq!(spaces_for_punctuation("no punctuation"), "no punctuation");
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1255,6 +1440,28 @@ mod service {
 
     pub(crate) fn account_label() -> Option<String> {
         None
+    }
+
+    pub(crate) fn whisper_mode() -> bool {
+        false
+    }
+
+    pub(crate) fn set_whisper_mode(_on: bool) {}
+
+    pub(crate) fn remove_trailing_period() -> bool {
+        false
+    }
+
+    pub(crate) fn set_remove_trailing_period(_on: bool) {}
+
+    pub(crate) fn punctuation_to_space() -> bool {
+        false
+    }
+
+    pub(crate) fn set_punctuation_to_space(_on: bool) {}
+
+    pub(crate) fn apply_punctuation_preferences(text: &str) -> String {
+        text.to_string()
     }
 
     pub(crate) fn arm_mode(_mode: super::Mode) {}
@@ -1306,5 +1513,37 @@ mod service {
 
     pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {
         Err("the speech service is only built for Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod quiet_pickup_tests {
+    use super::QuietPickup;
+
+    #[test]
+    fn quiet_speech_is_boosted_and_silence_is_gated() {
+        let mut pickup = QuietPickup::default();
+        let mut quiet: Vec<f32> = (0..6400)
+            .map(|i| 0.01 * (i as f32 * 0.08).sin())
+            .collect();
+        pickup.process(&mut quiet);
+        let tail_rms = (quiet[3200..]
+            .iter()
+            .map(|s| s * s)
+            .sum::<f32>()
+            / 3200.0)
+            .sqrt();
+        assert!(tail_rms > 0.035, "quiet speech boosted, rms={tail_rms}");
+
+        let mut silent = vec![0.0f32; 640];
+        pickup.process(&mut silent);
+        assert!(silent.iter().all(|s| *s == 0.0));
+
+        let mut loud: Vec<f32> = (0..640)
+            .map(|i| 0.5 * (i as f32 * 0.08).sin())
+            .collect();
+        let mut fresh = QuietPickup::default();
+        fresh.process(&mut loud);
+        assert!(loud.iter().all(|s| s.abs() <= 1.0));
     }
 }

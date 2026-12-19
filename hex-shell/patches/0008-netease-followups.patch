@@ -1,0 +1,460 @@
+diff --git a/src/app_paths.rs b/src/app_paths.rs
+index fefed87..f3d44d1 100644
+--- a/src/app_paths.rs
++++ b/src/app_paths.rs
+@@ -28,6 +28,41 @@ pub fn app_name() -> &'static str {
+     }
+ }
+ 
++/// The directory this install's managed files live in (`versions\`, `updates\`,
++/// `bin\`, `current-version`, `install.json`). A custom installer directory
++/// keeps the running executable at `<root>\versions\<version>\hex.exe`, so
++/// the root is derived from the executable; everything that is user data
++/// (settings, history, logs, local API) stays in [`support_dir`].
++pub fn install_root() -> Result<PathBuf> {
++    if let Ok(executable) = std::env::current_exe()
++        && let Some(root) = managed_root_of(&executable)
++    {
++        return Ok(root);
++    }
++    support_dir()
++}
++
++/// `<root>` when `executable` is `<root>\versions\<version>\hex.exe`.
++fn managed_root_of(executable: &Path) -> Option<PathBuf> {
++    if !executable
++        .file_name()
++        .and_then(|name| name.to_str())
++        .is_some_and(|name| name.eq_ignore_ascii_case("hex.exe"))
++    {
++        return None;
++    }
++    let version_dir = executable.parent()?;
++    let versions = version_dir.parent()?;
++    if !versions
++        .file_name()
++        .and_then(|name| name.to_str())
++        .is_some_and(|name| name.eq_ignore_ascii_case("versions"))
++    {
++        return None;
++    }
++    versions.parent().map(Path::to_path_buf)
++}
++
+ pub fn support_dir() -> Result<PathBuf> {
+     if let Some(path) = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR") {
+         return Ok(path.into());
+@@ -376,6 +411,23 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_versions_executable_names_its_install_root() {
++        assert_eq!(
++            managed_root_of(Path::new(r"D:\Apps\Hex\versions\1.0.0\hex.exe")),
++            Some(PathBuf::from(r"D:\Apps\Hex"))
++        );
++        assert_eq!(
++            managed_root_of(Path::new(r"C:\src\target\release\hex.exe")),
++            None,
++            "a build copy falls back to the data folder"
++        );
++        assert_eq!(
++            managed_root_of(Path::new(r"D:\Apps\Hex\versions\1.0.0\hex.com")),
++            None
++        );
++    }
++
+     #[test]
+     fn default_screenshots_folder_lives_under_pictures_hex() {
+         let dir = screenshots_dir();
+diff --git a/src/app_settings.rs b/src/app_settings.rs
+index fcedad8..72600bc 100644
+--- a/src/app_settings.rs
++++ b/src/app_settings.rs
+@@ -485,6 +485,7 @@ const MIGRATIONS: &[&str] = &[
+     MEETING_RETENTION_DEFAULT_MIGRATION,
+     MEETING_SUMMARIES_MIGRATION,
+     MEETING_LABS_SETTINGS_MIGRATION,
++    persistence::ENABLE_ON_LAUNCH_DEFAULT_MIGRATION,
+     labs::YEARLY_STATS_MERGE_MIGRATION,
+     SCREENSHOT_TIMER_DEFAULT_MIGRATION,
+     SCREENSHOT_FREEZE_MIGRATION,
+diff --git a/src/app_settings/persistence.rs b/src/app_settings/persistence.rs
+index 66d0c3d..9835566 100644
+--- a/src/app_settings/persistence.rs
++++ b/src/app_settings/persistence.rs
+@@ -19,6 +19,10 @@ use sha2::{Digest, Sha256};
+ use super::{AppSettings, path};
+ use crate::policy::Policy;
+ 
++/// Start listening when Hex opens became the default: profiles saved while the
++/// listener was off turn it back on once. A later Disable still sticks.
++pub(super) const ENABLE_ON_LAUNCH_DEFAULT_MIGRATION: &str = "enable-on-launch-default";
++
+ // A settings editor and a background migration may save at the same time.
+ static WRITER: Mutex<u64> = Mutex::new(0);
+ static COMMITTED_REVISION: AtomicU64 = AtomicU64::new(0);
+@@ -288,6 +292,12 @@ impl AppSettings {
+             crate::dictation::vocabulary::fold_hints(&mut settings.vocabulary, hints);
+         }
+         settings.apply_one_time_migrations();
++        if !settings.has_migration(ENABLE_ON_LAUNCH_DEFAULT_MIGRATION) {
++            settings.enable_on_launch = true;
++            settings
++                .migrations
++                .push(ENABLE_ON_LAUNCH_DEFAULT_MIGRATION.into());
++        }
+         settings.normalize_transcription_recents();
+         settings
+             .keyboard_model_switching
+@@ -805,3 +815,33 @@ fn backup(path: &Path, data: &[u8]) -> Result<()> {
+ 
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(test)]
++mod enable_on_launch_default_tests {
++    use super::*;
++
++    #[test]
++    fn older_profiles_turn_listening_on_once_and_a_later_choice_sticks() {
++        let mut settings: AppSettings = serde_json::from_str(
++            r#"{"enable_on_launch":false,"migrations":["streaming-english-model"]}"#,
++        )
++        .unwrap();
++        settings.apply_one_time_migrations();
++        if !settings.has_migration(ENABLE_ON_LAUNCH_DEFAULT_MIGRATION) {
++            settings.enable_on_launch = true;
++            settings.migrations.push(ENABLE_ON_LAUNCH_DEFAULT_MIGRATION.into());
++        }
++        assert!(settings.enable_on_launch);
++        assert!(settings.has_migration(ENABLE_ON_LAUNCH_DEFAULT_MIGRATION));
++
++        settings.enable_on_launch = false;
++        let saved = serde_json::to_string(&settings).unwrap();
++        let mut reloaded: AppSettings = serde_json::from_str(&saved).unwrap();
++        reloaded.apply_one_time_migrations();
++        if !reloaded.has_migration(ENABLE_ON_LAUNCH_DEFAULT_MIGRATION) {
++            reloaded.enable_on_launch = true;
++        }
++        assert!(!reloaded.enable_on_launch, "a later Disable sticks");
++        assert!(AppSettings::default().has_migration(ENABLE_ON_LAUNCH_DEFAULT_MIGRATION));
++    }
++}
+diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
+index a6b007b..897edbb 100644
+--- a/src/desktop/i18n/netease_account.rs
++++ b/src/desktop/i18n/netease_account.rs
+@@ -22,6 +22,12 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+     ("Hot words are up to 64 characters.", ["Słowo kluczowe może mieć do 64 znaków.", "热词最多 64 个字符。", "ホットワードは 64 文字以内です。", "Hotwords dürfen bis zu 64 Zeichen lang sein.", "Las palabras clave admiten hasta 64 caracteres.", "Гаряче слово може містити до 64 символів."]),
+     ("Translate target", ["Język tłumaczenia", "翻译目标语言", "翻訳先の言語", "Zielsprache", "Idioma de destino", "Мова перекладу"]),
+     ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", ["Ctrl+Alt+T tłumaczy, Ctrl+Alt+A pyta o zaznaczony tekst.", "Ctrl+Alt+T 翻译，Ctrl+Alt+A 对选中文本提问。", "Ctrl+Alt+T で翻訳、Ctrl+Alt+A で選択テキストに質問します。", "Ctrl+Alt+T übersetzt, Ctrl+Alt+A fragt zum markierten Text.", "Ctrl+Alt+T traduce, Ctrl+Alt+A pregunta sobre el texto seleccionado.", "Ctrl+Alt+T перекладає, Ctrl+Alt+A запитує про виділений текст."]),
++    ("Quiet pickup", ["Ciche nagrywanie", "小声拾音", "小さな声の集音", "Leises Aufnehmen", "Captación de voz baja", "Тихе звукознімання"]),
++    ("Boost quiet speech and reduce background noise before recognition.", ["Wzmacnia cichą mowę i redukuje szum tła przed rozpoznawaniem.", "识别前先放大小声说话的音量并降低背景噪音。", "認識前に小さな声を増幅し、背景ノイズを抑えます。", "Verstärkt leise Sprache und verringert Hintergrundgeräusche vor der Erkennung.", "Amplifica el habla baja y reduce el ruido de fondo antes del reconocimiento.", "Підсилює тиху мову та зменшує фоновий шум перед розпізнаванням."]),
++    ("Remove final period", ["Usuń końcową kropkę", "去掉句末标点", "文末の句読点を削除", "Schlusspunkt entfernen", "Quitar el punto final", "Прибрати кінцеву крапку"]),
++    ("Drop a period at the end of each dictation, keeping ? and !", ["Usuwa kropkę na końcu dyktowania, zostawiając ? i !", "去掉听写末尾的句号，保留问号和感叹号。", "音声入力の末尾の句点を削除し、? と ! は残します。", "Entfernt den Punkt am Ende eines Diktats, ? und ! bleiben.", "Elimina el punto al final del dictado y conserva ? y !.", "Прибирає крапку в кінці диктування, зберігаючи ? та !."]),
++    ("Punctuation to spaces", ["Interpunkcja jako spacje", "标点换成空格", "句読点をスペースに変換", "Satzzeichen als Leerzeichen", "Puntuación como espacios", "Пунктуація як пробіли"]),
++    ("Replace commas, periods and other punctuation with spaces", ["Zamienia przecinki, kropki i inne znaki interpunkcyjne na spacje.", "把逗号、句号等标点替换为空格。", "カンマや句点などの句読点をスペースに置き換えます。", "Ersetzt Kommas, Punkte und andere Satzzeichen durch Leerzeichen.", "Sustituye comas, puntos y otros signos por espacios.", "Замінює коми, крапки та інші розділові знаки на пробіли."]),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -44,6 +50,13 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+     ("Hot words are up to 64 characters.", "Les mots-clés sont limités à 64 caractères."),
+     ("Translate target", "Langue cible"),
+     ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T traduit, Ctrl+Alt+A pose une question sur le texte sélectionné."),
++
++    ("Quiet pickup", "Capture des voix faibles"),
++    ("Boost quiet speech and reduce background noise before recognition.", "Amplifie les voix faibles et réduit le bruit de fond avant la reconnaissance."),
++    ("Remove final period", "Supprimer le point final"),
++    ("Drop a period at the end of each dictation, keeping ? and !", "Supprime le point à la fin de chaque dictée, en conservant ? et !."),
++    ("Punctuation to spaces", "Ponctuation en espaces"),
++    ("Replace commas, periods and other punctuation with spaces", "Remplace les virgules, points et autres signes de ponctuation par des espaces."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -66,6 +79,13 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+     ("Hot words are up to 64 characters.", "As palavras-chave têm no máximo 64 caracteres."),
+     ("Translate target", "Idioma de destino"),
+     ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T traduz, Ctrl+Alt+A pergunta sobre o texto selecionado."),
++
++    ("Quiet pickup", "Captação de voz baixa"),
++    ("Boost quiet speech and reduce background noise before recognition.", "Amplifica a fala baixa e reduz o ruído de fundo antes do reconhecimento."),
++    ("Remove final period", "Remover ponto final"),
++    ("Drop a period at the end of each dictation, keeping ? and !", "Remove o ponto no final de cada ditado, mantendo ? e !."),
++    ("Punctuation to spaces", "Pontuação como espaços"),
++    ("Replace commas, periods and other punctuation with spaces", "Substitui vírgulas, pontos e outros sinais de pontuação por espaços."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -88,6 +108,13 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+     ("Hot words are up to 64 characters.", "Длина ключевого слова — до 64 символов."),
+     ("Translate target", "Язык перевода"),
+     ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T переводит, Ctrl+Alt+A задаёт вопрос о выделенном тексте."),
++
++    ("Quiet pickup", "Тихий захват звука"),
++    ("Boost quiet speech and reduce background noise before recognition.", "Усиливает тихую речь и снижает фоновый шум перед распознаванием."),
++    ("Remove final period", "Убрать точку в конце"),
++    ("Drop a period at the end of each dictation, keeping ? and !", "Убирает точку в конце диктовки, сохраняя ? и !."),
++    ("Punctuation to spaces", "Знаки препинания — пробелы"),
++    ("Replace commas, periods and other punctuation with spaces", "Заменяет запятые, точки и другие знаки препинания пробелами."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -110,6 +137,13 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+     ("Hot words are up to 64 characters.", "A kulcsszavak legfeljebb 64 karakteresek lehetnek."),
+     ("Translate target", "Célnyelv"),
+     ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "A Ctrl+Alt+T fordít, a Ctrl+Alt+A a kijelölt szövegről kérdez."),
++
++    ("Quiet pickup", "Halk hang rögzítése"),
++    ("Boost quiet speech and reduce background noise before recognition.", "Felerősíti a halk beszédet és csökkenti a háttérzajt felismerés előtt."),
++    ("Remove final period", "Záró pont eltávolítása"),
++    ("Drop a period at the end of each dictation, keeping ? and !", "Eltávolítja a pontot a diktálás végéről, a ? és ! megmarad."),
++    ("Punctuation to spaces", "Írásjelek szóközként"),
++    ("Replace commas, periods and other punctuation with spaces", "Vesszőket, pontokat és más írásjeleket szóközre cserél."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -132,4 +166,11 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
+     ("Hot words are up to 64 characters.", "Anahtar kelimeler en fazla 64 karakter olabilir."),
+     ("Translate target", "Çeviri hedefi"),
+     ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T çevirir, Ctrl+Alt+A seçili metin hakkında sorar."),
++
++    ("Quiet pickup", "Sessiz ses yakalama"),
++    ("Boost quiet speech and reduce background noise before recognition.", "Tanımadan önce sessiz konuşmayı güçlendirir ve arka plan gürültüsünü azaltır."),
++    ("Remove final period", "Son noktayı kaldır"),
++    ("Drop a period at the end of each dictation, keeping ? and !", "Her diktenin sonundaki noktayı kaldırır, ? ve ! kalır."),
++    ("Punctuation to spaces", "Noktalama boşluğa dönüşsün"),
++    ("Replace commas, periods and other punctuation with spaces", "Virgül, nokta ve diğer noktalama işaretlerini boşlukla değiştirir."),
+ ];
+diff --git a/src/dictation/processor/processed.rs b/src/dictation/processor/processed.rs
+index 9dd4835..3eb8ab3 100644
+--- a/src/dictation/processor/processed.rs
++++ b/src/dictation/processor/processed.rs
+@@ -42,31 +42,38 @@ impl Processed {
+         cancelled: &AtomicBool,
+         source: Source,
+     ) {
+-        if self.transformations.is_empty() || cancelled.load(Ordering::Acquire) {
++        if cancelled.load(Ordering::Acquire) {
+             return;
+         }
+-        let started = Instant::now();
+-        let transformed = client.transform(
+-            &self.transformations,
+-            &self.text,
+-            context,
+-            cancelled,
+-            source,
+-        );
+-        let observation = self
+-            .observation
+-            .get_or_insert_with(|| ProcessingObservation {
+-                profile: CUSTOM_TRANSFORMATIONS.into(),
+-                latency_ms: 0,
+-                model: None,
+-                fallback: None,
+-            });
+-        observation.latency_ms = observation
+-            .latency_ms
+-            .saturating_add(started.elapsed().as_millis() as u64);
+-        match transformed {
+-            Ok(text) => self.text = text,
+-            Err(error) => observation.fallback = Some(error),
++        if !self.transformations.is_empty() {
++            let started = Instant::now();
++            let transformed = client.transform(
++                &self.transformations,
++                &self.text,
++                context,
++                cancelled,
++                source,
++            );
++            let observation = self
++                .observation
++                .get_or_insert_with(|| ProcessingObservation {
++                    profile: CUSTOM_TRANSFORMATIONS.into(),
++                    latency_ms: 0,
++                    model: None,
++                    fallback: None,
++                });
++            observation.latency_ms = observation
++                .latency_ms
++                .saturating_add(started.elapsed().as_millis() as u64);
++            match transformed {
++                Ok(text) => self.text = text,
++                Err(error) => observation.fallback = Some(error),
++            }
++        }
++        // 网易版标点偏好：最终文本去掉句末标点 / 标点换成空格（默认都关）。
++        if source == Source::Dictation && crate::transcription::engine::netease::ui_enabled() {
++            self.text =
++                crate::transcription::engine::netease::apply_punctuation_preferences(&self.text);
+         }
+     }
+ }
+diff --git a/src/rune_ui/general/netease_account.rs b/src/rune_ui/general/netease_account.rs
+index 7d18016..abe1d8d 100644
+--- a/src/rune_ui/general/netease_account.rs
++++ b/src/rune_ui/general/netease_account.rs
+@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Mutex, OnceLock};
+ 
+ use super::super::controls::{nested, setting_row};
++use super::super::icons::{ERASER, MIC, PEN};
+ use super::*;
+ use crate::transcription::engine::netease::{self, TargetLanguage};
+ 
+@@ -158,5 +159,60 @@ pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+     ))
+     .into();
+ 
+-    vec![account_row, translate_row]
++    let quiet_row = icon_toggle_row(
++        p,
++        "netease-whisper-mode",
++        &MIC,
++        tr("Quiet pickup"),
++        Some(tr(
++            "Boost quiet speech and reduce background noise before recognition.",
++        )),
++        netease::whisper_mode(),
++        |ui: &mut Ui| {
++            netease::set_whisper_mode(!netease::whisper_mode());
++            if let Some(waker) = &ui.modes.waker {
++                waker();
++            }
++        },
++    )
++    .into();
++    let remove_period_row = icon_toggle_row(
++        p,
++        "netease-remove-trailing-period",
++        &ERASER,
++        tr("Remove final period"),
++        Some(tr(
++            "Drop a period at the end of each dictation, keeping ? and !",
++        )),
++        netease::remove_trailing_period(),
++        |ui: &mut Ui| {
++            netease::set_remove_trailing_period(!netease::remove_trailing_period());
++            if let Some(waker) = &ui.modes.waker {
++                waker();
++            }
++        },
++    )
++    .into();
++    let punctuation_row = icon_toggle_row(
++        p,
++        "netease-punctuation-to-space",
++        &PEN,
++        tr("Punctuation to spaces"),
++        Some(tr(
++            "Replace commas, periods and other punctuation with spaces",
++        )),
++        netease::punctuation_to_space(),
++        |ui: &mut Ui| {
++            netease::set_punctuation_to_space(!netease::punctuation_to_space());
++            if let Some(waker) = &ui.modes.waker {
++                waker();
++            }
++        },
++    )
++    .into();
++
++    let mut rows: Vec<CardRow> = vec![account_row, translate_row, quiet_row];
++    rows.push(remove_period_row);
++    rows.push(punctuation_row);
++    rows
+ }
+diff --git a/src/updater.rs b/src/updater.rs
+index 7aea2be..828afde 100644
+--- a/src/updater.rs
++++ b/src/updater.rs
+@@ -874,7 +874,7 @@ fn check(
+         version: crate::VERSION.into(),
+         target: platform::TARGET.into(),
+         distribution: method.distribution().into(),
+-        rollout_bucket: rollout_bucket(&crate::app_paths::support_dir()?)?,
++        rollout_bucket: rollout_bucket(&crate::app_paths::install_root()?)?,
+         sha256: match method {
+             Method::Direct { .. } => running_sha256(),
+             _ => None,
+@@ -1115,7 +1115,7 @@ fn running_sha256() -> Option<String> {
+ }
+ 
+ fn updates_dir() -> Result<PathBuf> {
+-    let updates = crate::app_paths::support_dir()?.join("updates");
++    let updates = crate::app_paths::install_root()?.join("updates");
+     std::fs::create_dir_all(&updates)?;
+     #[cfg(unix)]
+     {
+diff --git a/src/updater/windows.rs b/src/updater/windows.rs
+index 0173d06..6b19fcc 100644
+--- a/src/updater/windows.rs
++++ b/src/updater/windows.rs
+@@ -113,12 +113,22 @@ fn eligibility() -> std::result::Result<String, Ineligible> {
+     let executable = std::env::current_exe()
+         .and_then(|path| path.canonicalize())
+         .map_err(|_| Ineligible::NotInstalled)?;
+-    let root = crate::app_paths::support_dir().map_err(|_| Ineligible::NotInstalled)?;
++    let root = crate::app_paths::install_root().map_err(|_| Ineligible::NotInstalled)?;
+     let support = root.canonicalize().map_err(|_| Ineligible::NotInstalled)?;
+     let profile = dirs::config_dir()
+         .and_then(|profile| profile.canonicalize().ok())
+         .ok_or(Ineligible::OutsideProfile)?;
+-    check_layout(&executable, &support, &profile)?;
++    // 网易版：自定义安装目录可以在用户目录之外，只要求 exe 位于
++    // <root>ersions\<version>\ 下；官方布局仍按原来的 profile 约束校验。
++    if crate::transcription::engine::netease::enabled() {
++        let versions = support.join("versions");
++        let versions = versions.canonicalize().map_err(|_| Ineligible::NotInstalled)?;
++        if !executable.starts_with(&versions) {
++            return Err(Ineligible::NotInstalled);
++        }
++    } else {
++        check_layout(&executable, &support, &profile)?;
++    }
+     if let Some(channel) = super::receipt_channel(&support) {
+         return Ok(channel);
+     }
+@@ -225,7 +235,7 @@ pub fn stage(file: &Path, console: Option<&Path>, version: &str) -> Result<Stage
+             verify_authenticode(console, AUTHENTICODE_SIGNER)?;
+         }
+     }
+-    let support = crate::app_paths::support_dir()?;
++    let support = crate::app_paths::install_root()?;
+     let lock = OpenOptions::new()
+         .create(true)
+         .truncate(false)
+@@ -574,7 +584,7 @@ fn validate_console(path: &Path, version: &str) -> Result<()> {
+ /// Whether this install lacks `hex.com` beside the running `hex.exe` or in
+ /// `bin`: Setup and updaters before it installed only `hex.exe`.
+ pub fn console_missing() -> bool {
+-    let (Ok(executable), Ok(support)) = (std::env::current_exe(), crate::app_paths::support_dir())
++    let (Ok(executable), Ok(support)) = (std::env::current_exe(), crate::app_paths::install_root())
+     else {
+         return false;
+     };
+@@ -587,7 +597,7 @@ pub fn console_missing() -> bool {
+ /// `hex.exe` beside it, so any release's copy serves this version.
+ pub fn install_console(file: &Path) -> Result<()> {
+     verify_authenticode(file, AUTHENTICODE_SIGNER)?;
+-    let support = crate::app_paths::support_dir()?;
++    let support = crate::app_paths::install_root()?;
+     let beside = std::env::current_exe()?.with_file_name("hex.com");
+     replace_file(file, &beside)?;
+     validate_console(&beside, crate::VERSION)?;
+diff --git a/src/windows/login_item.rs b/src/windows/login_item.rs
+index ec9a8a6..4807ef7 100644
+--- a/src/windows/login_item.rs
++++ b/src/windows/login_item.rs
+@@ -84,7 +84,7 @@ pub fn follow_current_version() -> Result<()> {
+         Err(error) => return Err(error).wrap_err("could not read the Hex startup registration"),
+     };
+     let executable = std::env::current_exe().wrap_err("could not locate the Hex executable")?;
+-    let support = crate::app_paths::support_dir()?;
++    let support = crate::app_paths::install_root()?;
+     let current = std::fs::read_to_string(support.join("current-version")).ok();
+     if !starts_another_version(&command, &executable, &support, current.as_deref()) {
+         return Ok(());

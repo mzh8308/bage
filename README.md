@@ -2,8 +2,11 @@
 
 把 [anomalyco/hex](https://github.com/anomalyco/hex) 的界面（Rune / wgpu，原生 Rust）原样保留，
 内核换成**网易叭哥说的云端实时语音**：不在本地跑任何语音模型，不下载模型，打开即用、登录即说。
-日常中文语音输入：听写、自动粘贴、历史记录、替换词、网易云端词汇表/热词、实时文字、中文字形/中英间距，
-以及翻译与划词问答（`Ctrl+Alt+T` / `Ctrl+Alt+A`）。
+日常中文语音输入：听写、自动粘贴、历史记录、替换词、网易云端词汇表/热词、实时文字（默认关）、中文字形/中英间距，
+以及翻译与划词问答（`Ctrl+Alt+T` / `Ctrl+Alt+A`）。通用页还提供：
+- 小声拾音（`whisperMode`，默认关）：识别前对麦克风音频做噪声门 + 自适应增益 + 限幅，提升耳语级音量；
+- 标点偏好（默认都关）：去掉句末标点（保留 `?` `!` 与省略号）、标点换成空格；
+- 翻译目标语言与网易账号切换。
 原版 Hex 的界面功能尽量保留（输出页、实验室、新功能、助手卡等）；只隐藏依赖本地模型或未适配的部分（语音模型选择、GPU/CPU 引擎、会议、Annotate）。
 
 仓库里**不保存 Hex 源码**：每次 CI 按固定上游 commit 拉取，叠加 `hex-shell/overlay/` 与
@@ -29,7 +32,8 @@
 │   │   ├── 0004-netease-live-text-toggle.patch  # 实时文字恢复为开关
 │   │   ├── 0005-netease-restore-stock-features.patch  # 恢复原版功能（输出页、实验室、新功能、语言/中文字形接网易、词汇表行、助手卡、页脚；只隐藏本地模型/会议/Annotate）
 │   │   ├── 0006-netease-hot-words.patch     # 词汇表弹窗接入网易云端热词（加载 / 添加 / 改名 / 删除）
-│   │   └── 0007-netease-translate-ask.patch # 翻译与划词问答：翻译目标语言行、Ctrl+Alt+T / Ctrl+Alt+A
+│   │   ├── 0007-netease-translate-ask.patch # 翻译与划词问答：翻译目标语言行、Ctrl+Alt+T / Ctrl+Alt+A
+│   │   └── 0008-netease-followups.patch    # 小声拾音 + 标点偏好 + 自定义安装目录 + 默认开启监听 + 桌面快捷方式
 │   ├── hex.iss                      # Inno Setup 6 安装包脚本（装到 %APPDATA%\hex，与更新器布局一致）
 │   ├── upstream-ref.txt             # 上游 anomalyco/hex 的 pin（commit SHA）
 │   ├── netease-baseline.json        # 网易官方更新日志 / 安装包的基线（每日核对）
@@ -89,6 +93,8 @@
 ```powershell
 # 从本仓最新 v* / net-* Release 下载并安装（或 -Exe <hex.exe 路径> 装本地文件）
 powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release
+# 指定安装目录（可选）
+powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release -InstallDir "D:\Apps\Hex"
 ```
 
 安装后 Hex 左下角的 **检查更新** 会读本仓的 `stable.json`，下载并校验 sha256（有 `hex.com` 时一并更新），

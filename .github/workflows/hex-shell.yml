@@ -6,7 +6,7 @@ name: Hex shell
 # GITHUB_TOKEN 不允许改 .github/workflows 下的文件）。
 on:
   push:
-    branches: [hex-shell]
+    branches: [main]
   workflow_dispatch:
     inputs:
       hex_ref:

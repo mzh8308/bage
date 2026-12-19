@@ -8,7 +8,7 @@ name: Hex shell sync
 #     有没有新版本，写进 job summary（不自动改基线，等人工适配）。
 #
 # GitHub 只允许默认分支（main）上的 workflow 被 workflow_dispatch / schedule 触发，
-# 所以这份文件同时放在 main 和 hex-shell；工作内容总是从 hex-shell 分支取。
+# 工作分支是 main（仓库唯一长期分支）。
 #
 # 用 GITHUB_TOKEN 推送的提交不会自动触发 push 事件，所以 bump 之后显式 gh workflow run。
 
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: hex-shell
+          ref: main
           fetch-depth: 0
 
       - name: Resolve upstream ref
@@ -113,14 +113,14 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add hex-shell/upstream-ref.txt
           git commit -m "chore(hex-shell): 同步上游 Hex ${head:0:7}"
-          git push origin HEAD:hex-shell
+          git push origin HEAD:main
           echo "已把 pin 从 \`${pinned:0:7}\` 更新到 \`${head:0:7}\`。" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger build
         if: steps.check.outputs.clean == '1' && (github.event_name == 'schedule' || inputs.auto_build)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run hex-shell.yml --ref hex-shell -f hex_ref="${{ steps.up.outputs.head }}"
+        run: gh workflow run hex-shell.yml --ref main -f hex_ref="${{ steps.up.outputs.head }}"
 
       # GitHub 的海外 runner 不一定连得上 youdao 的 CDN；这一步只是顺带核对，连不上不算失败。
       - name: Check NetEase 叭哥说 feed

@@ -5,10 +5,11 @@ name: Hex shell
 # 上游 pin 在 hex-shell/upstream-ref.txt（普通文件，同步工作流才能用 GITHUB_TOKEN 改它；
 # GITHUB_TOKEN 不允许改 .github/workflows 下的文件）。
 #
-# 每次构建成功还会发布应用内更新：
-#   - Release net-<version>（prerelease）带 hex.exe；
+# 每次构建成功还会发布应用内更新与安装包：
+#   - Release net-<version>（prerelease）或 v<version>（正式版）带 hex.exe、hex.com、HexSetup-<version>-windows-x64.exe；
 #   - 滚动 Release stable-manifest 的 stable.json（网易版更新器只读这一份清单）。
-# 版本号是 <上游 crate 版本>-net.<run_number>，每次构建唯一，更新器靠它和 sha256 判断新旧。
+# 版本号默认 <上游 crate 版本>-net.<run_number>，每次构建唯一；手动触发时填 release_version
+# （如 1.0.0）可发正式版：非 prerelease、tag 为 v<version>。更新器只比较 sha256，版本号是展示文本。
 on:
   push:
     branches: [main]
@@ -16,6 +17,11 @@ on:
     inputs:
       hex_ref:
         description: anomalyco/hex 的 commit / tag / 分支（留空用 hex-shell/upstream-ref.txt 的 pin）
+        type: string
+        required: false
+        default: ""
+      release_version:
+        description: 正式版本号（如 1.0.0）；留空用 <上游版本>-net.<run_number>
         type: string
         required: false
         default: ""
@@ -101,8 +107,12 @@ jobs:
         run: |
           $sw = [Diagnostics.Stopwatch]::StartNew()
           # 网易版版本号：<上游 crate 版本>-net.<run_number>，每次构建唯一（更新器靠它判断新旧）。
-          $base = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $version = "$base-net.$env:GITHUB_RUN_NUMBER"
+          $version = "${{ inputs.release_version }}"
+          if (-not $version) {
+            $base = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+            $version = "$base-net.$env:GITHUB_RUN_NUMBER"
+          }
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') { throw "unexpected release_version: $version" }
           # 直接设进本步骤的环境变量（GITHUB_ENV 只对后续步骤生效），build.rs 用它当 --version 与更新校验的版本号。
           $env:HEX_VERSION = $version
           $env:HEX_BUILD_CHANNEL = "stable"
@@ -111,6 +121,9 @@ jobs:
           # 改了补丁里的依赖时，先去掉 --locked 跑一次，把产物里的锁文件回填再提交。
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+          # 控制台入口 hex.com（终端里 `hex status` 等命令等待 GUI 进程并返回退出码）。
+          cargo build --release --locked -p hex-console
+          if ($LASTEXITCODE -ne 0) { throw "cargo build hex-console failed" }
           $sw.Stop()
           $exe = Get-Item target\release\hex.exe
           $changed = @(git status --short).Count
@@ -122,10 +135,41 @@ jobs:
             "- build time: $([int]$sw.Elapsed.TotalMinutes) min",
             "- hex.exe: $([math]::Round($exe.Length / 1MB, 1)) MB"
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target\release\hex.exe"
+          $version = (& $exe --version | Out-String).Trim().Split(" ")[-1]
+          if ($version -notmatch '^[0-9A-Za-z.+-]+$') { throw "unexpected --version: $version" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target\release\hex-console.exe" "dist\hex.com" -Force
+          # Inno Setup 6.7.1（与上游一致）：windows-latest 自带 choco，预装时直接跳过。
+          if (Get-Command choco.exe -ErrorAction SilentlyContinue) {
+            choco upgrade innosetup --version=6.7.1 --allow-downgrade --yes --no-progress | Out-Host
+          } else {
+            $setup = Join-Path $env:TEMP "innosetup.exe"
+            Invoke-WebRequest -Uri "https://jrsoftware.org/download.php/is.exe" -OutFile $setup -UseBasicParsing
+            Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" -Wait
+          }
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | ForEach-Object Source | Select-Object -First 1) }
+          if (-not $iscc) { throw "ISCC.exe (Inno Setup 6) not found" }
+          & $iscc /Qp "/DAppVersion=$version" "/DExecutable=$((Resolve-Path $exe).Path)" "/DConsole=$((Resolve-Path 'dist\hex.com').Path)" "/DNotices=$((Resolve-Path 'THIRD_PARTY_NOTICES.md').Path)" "/DIcon=$((Resolve-Path 'resources\windows\hex.ico').Path)" "/DOutputDir=$((Resolve-Path 'dist').Path)" "bage\hex-shell\hex.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit $LASTEXITCODE)" }
+          $installer = Get-Item "dist\HexSetup-$version-windows-x64.exe"
+          @(
+            "",
+            "## 安装包",
+            "- installer: $($installer.Name) ($([math]::Round($installer.Length / 1MB, 1)) MB)",
+            "- sha256: $((Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower())"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hex-windows-x86_64
-          path: target/release/hex.exe
+          path: |
+            target/release/hex.exe
+            dist/HexSetup-*-windows-x64.exe
           if-no-files-found: error
           retention-days: 14
       - name: Publish NetEase release and update manifest
@@ -138,16 +182,29 @@ jobs:
           # 从刚构建的 exe 读版本号（--version 输出 “hex <version>”）。
           $version = (& $exe --version | Out-String).Trim().Split(" ")[-1]
           if ($version -notmatch '^[0-9A-Za-z.+-]+$') { throw "unexpected --version: $version" }
-          $tag = "net-$version"
+          $console = "dist\hex.com"
+          $installer = "dist\HexSetup-$version-windows-x64.exe"
+          if (-not (Test-Path $console)) { throw "missing $console" }
+          if (-not (Test-Path $installer)) { throw "missing $installer" }
+          # net 联调构建是 prerelease、tag 为 net-<version>；正式版（release_version）非 prerelease、tag 为 v<version>。
+          $formal = $version -notmatch '-net\.'
+          $tag = if ($formal) { "v$version" } else { "net-$version" }
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item $exe).Length
+          $consoleSha = (Get-FileHash $console -Algorithm SHA256).Hash.ToLower()
+          $consoleSize = (Get-Item $console).Length
+          $setupSha = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          $setupSize = (Get-Item $installer).Length
           $repo = $env:GITHUB_REPOSITORY
-          # 1) 版本 Release（prerelease）：带 hex.exe。
+          $notes = if ($formal) { "Hex（网易叭哥说内核版）$version" } else { "网易叭哥说内核的 Hex $version（上游 $(git rev-parse --short HEAD)）" }
+          # 1) 版本 Release：hex.exe、hex.com、HexSetup-<version>-windows-x64.exe。
           gh release view $tag --repo $repo *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $exe --clobber --repo $repo
+            gh release upload $tag $exe $console $installer --clobber --repo $repo
+          } elseif ($formal) {
+            gh release create $tag $exe $console $installer --repo $repo --title "Hex NetEase $version" --notes $notes
           } else {
-            gh release create $tag $exe --repo $repo --prerelease --title "Hex NetEase $version" --notes "网易叭哥说内核的 Hex $version（上游 $(git rev-parse --short HEAD)）"
+            gh release create $tag $exe $console $installer --repo $repo --prerelease --title "Hex NetEase $version" --notes $notes
           }
           if ($LASTEXITCODE -ne 0) { throw "could not publish release $tag" }
           # 2) 滚动清单 Release stable-manifest：stable.json 指向上面的版本 Release。
@@ -169,6 +226,16 @@ jobs:
                   size = $size
                   sha256 = $sha
                 }
+                "windows-x64-cli" = [ordered]@{
+                  url = "https://github.com/$repo/releases/download/$tag/hex.com"
+                  size = $consoleSize
+                  sha256 = $consoleSha
+                }
+                "windows-x64-setup" = [ordered]@{
+                  url = "https://github.com/$repo/releases/download/$tag/HexSetup-$version-windows-x64.exe"
+                  size = $setupSize
+                  sha256 = $setupSha
+                }
               }
               distributions = @()
             }
@@ -186,6 +253,8 @@ jobs:
             "## 应用内更新",
             "- release: $tag",
             "- version: $version",
-            "- sha256: $sha",
+            "- hex.exe sha256: $sha",
+            "- hex.com sha256: $consoleSha",
+            "- installer sha256: $setupSha",
             "- manifest: https://github.com/$repo/releases/download/stable-manifest/stable.json"
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

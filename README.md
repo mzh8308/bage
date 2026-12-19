@@ -2,7 +2,8 @@
 
 把 [anomalyco/hex](https://github.com/anomalyco/hex) 的界面（Rune / wgpu，原生 Rust）原样保留，
 内核换成**网易叭哥说的云端实时语音**：不在本地跑任何语音模型，不下载模型，打开即用、登录即说。
-日常中文语音输入：听写、自动粘贴、历史记录、替换词、词汇表/热词（规划中）、实时文字、中文字形/中英间距，以及翻译与问答（规划中）。
+日常中文语音输入：听写、自动粘贴、历史记录、替换词、网易云端词汇表/热词、实时文字、中文字形/中英间距，
+以及翻译与划词问答（`Ctrl+Alt+T` / `Ctrl+Alt+A`）。
 原版 Hex 的界面功能尽量保留（输出页、实验室、新功能、助手卡等）；只隐藏依赖本地模型或未适配的部分（语音模型选择、GPU/CPU 引擎、会议、Annotate）。
 
 仓库里**不保存 Hex 源码**：每次 CI 按固定上游 commit 拉取，叠加 `hex-shell/overlay/` 与
@@ -26,7 +27,10 @@
 │   │   ├── 0002-netease-ui.patch            # 界面：网易账号行、按网易能力裁剪
 │   │   ├── 0003-netease-updates-live.patch  # 应用内更新指向本仓清单；实时文字
 │   │   ├── 0004-netease-live-text-toggle.patch  # 实时文字恢复为开关
-│   │   └── 0005-netease-restore-stock-features.patch  # 恢复原版功能（输出页、实验室、新功能、语言/中文字形接网易、词汇表行、助手卡、页脚；只隐藏本地模型/会议/Annotate）
+│   │   ├── 0005-netease-restore-stock-features.patch  # 恢复原版功能（输出页、实验室、新功能、语言/中文字形接网易、词汇表行、助手卡、页脚；只隐藏本地模型/会议/Annotate）
+│   │   ├── 0006-netease-hot-words.patch     # 词汇表弹窗接入网易云端热词（加载 / 添加 / 改名 / 删除）
+│   │   └── 0007-netease-translate-ask.patch # 翻译与划词问答：翻译目标语言行、Ctrl+Alt+T / Ctrl+Alt+A
+│   ├── hex.iss                      # Inno Setup 6 安装包脚本（装到 %APPDATA%\hex，与更新器布局一致）
 │   ├── upstream-ref.txt             # 上游 anomalyco/hex 的 pin（commit SHA）
 │   ├── netease-baseline.json        # 网易官方更新日志 / 安装包的基线（每日核对）
 │   ├── netease_check.py             # 对比网易更新源与基线
@@ -53,10 +57,14 @@
   （可填 `hex_ref` 指定上游 commit/tag）。
   流程：检出 `anomalyco/hex@<upstream-ref.txt>` → 铺 `hex-shell/overlay/` → 依次
   `git apply hex-shell/patches/*.patch` → `cargo build --release --locked`（约 25 分钟）。
-- 产物：Actions artifact `hex-windows-x86_64`（`hex.exe`），同时自动发布
-  - Release `net-<版本>`（prerelease）：`hex.exe`；
-  - 滚动 Release `stable-manifest`：`stable.json`（应用内更新清单）。
-- 版本号：`<上游 crate 版本>-net.<run_number>`，每次构建唯一（如 `3.9.1-net.28`）。
+- 产物：Actions artifact `hex-windows-x86_64`（`hex.exe` + `hex.com` + `HexSetup-<版本>-windows-x64.exe`），同时自动发布
+  - Release `net-<版本>`（prerelease，日常构建）或 `v<版本>`（正式版）：`hex.exe`、`hex.com`（控制台入口）、
+    `HexSetup-<版本>-windows-x64.exe`（Inno Setup 安装包）；
+  - 滚动 Release `stable-manifest`：`stable.json`（应用内更新清单，`windows-x64` / `windows-x64-cli` /
+    `windows-x64-setup` 三个 target）。
+- 版本号：默认 `<上游 crate 版本>-net.<run_number>`，每次构建唯一（如 `3.9.1-net.33`）；
+  手动 `workflow_dispatch` 时填 `release_version`（如 `1.0.0`）发正式版（非 prerelease、tag `v1.0.0`）。
+  更新器只比较 `sha256`，版本号是展示文本。
 - **改依赖时**：先去掉 `--locked` 跑一次，把产出的 `Cargo.lock` 回填到
   `hex-shell/overlay/Cargo.lock` 再提交。
 - 上游升版本（如 3.9.0 → 3.9.1）会改 `Cargo.toml`/`Cargo.lock` 里的版本号，需同步改
@@ -71,14 +79,26 @@
 
 ## 安装与应用内更新
 
+**安装包（推荐）**：从本仓最新 `v*` / `net-*` Release 下载 `HexSetup-<版本>-windows-x64.exe` 运行。
+按当前用户安装（无需管理员）：装到 `%APPDATA%\hex\versions\<版本>\hex.exe`（旁边是 `hex.com`，
+并把 `%APPDATA%\hex\bin` 加入用户 PATH，终端里可直接 `hex status`），写 `current-version`、
+`install.json`（`method: direct`）、开始菜单 `Hex.lnk`，在“应用和功能”里注册卸载项。
+
+**脚本方式**（与安装包布局相同）：
+
 ```powershell
 # 从本仓最新 net-* Release 下载并安装（或 -Exe <hex.exe 路径> 装本地文件）
 powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release
 ```
 
-安装脚本把文件放到 `%APPDATA%\hex\versions\<版本>\hex.exe`，写 `current-version`、
-`install.json` 回执和开始菜单快捷方式。之后 Hex 左下角的 **检查更新** 会读本仓的
-`stable.json`，下载并校验 sha256，装进 `versions\<新版本>`，按钮变成 **重启以更新**，点击即自动换版。
+安装后 Hex 左下角的 **检查更新** 会读本仓的 `stable.json`，下载并校验 sha256（有 `hex.com` 时一并更新），
+装进 `versions\<新版本>`，按钮变成 **重启以更新**，点击即自动换版。
+
+**安装包怎么编**：`hex-shell.yml` 在构建完 `hex.exe` 与 `cargo build --release --locked -p hex-console`
+后用 Inno Setup 6.7.1 执行 `ISCC hex-shell/hex.iss`（定义 `AppVersion` / `Executable` / `Console` /
+`Notices` / `Icon` / `OutputDir`）。`hex.iss` 和上游 `packaging/windows/hex.iss` 布局一致：同一 AppId
+（更新器据此更新“应用和功能”的版本号）、卸载器放在 `%APPDATA%\hex\uninstall`（在 `versions\` 之外，
+更新不会清掉）、卸载时保留设置与历史。
 
 ## 网易叭哥说更新源（每日）
 

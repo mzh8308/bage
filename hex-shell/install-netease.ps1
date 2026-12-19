@@ -26,7 +26,7 @@ if ($Release) {
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     $Exe = Join-Path $tmp "hex.exe"
     $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=20" -Headers @{ "User-Agent" = "hex-install" }
-    $pick = $rel | Where-Object { $_.tag_name -like "net-*" -and -not $_.draft } | Sort-Object published_at -Descending | Select-Object -First 1
+    $pick = $rel | Where-Object { ($_.tag_name -like "net-*" -or $_.tag_name -like "v*") -and -not $_.draft } | Sort-Object published_at -Descending | Select-Object -First 1
     if (-not $pick) { throw "no net-* release found in $Repo" }
     $asset = $pick.assets | Where-Object { $_.name -eq "hex.exe" } | Select-Object -First 1
     if (-not $asset) { throw "release $($pick.tag_name) has no hex.exe" }

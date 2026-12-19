@@ -87,7 +87,7 @@
 **脚本方式**（与安装包布局相同）：
 
 ```powershell
-# 从本仓最新 net-* Release 下载并安装（或 -Exe <hex.exe 路径> 装本地文件）
+# 从本仓最新 v* / net-* Release 下载并安装（或 -Exe <hex.exe 路径> 装本地文件）
 powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release
 ```
 

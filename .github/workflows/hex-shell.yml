@@ -248,6 +248,16 @@ jobs:
             gh release create stable-manifest stable.json --repo $repo --prerelease --title "stable manifest" --notes "网易版更新器读取的滚动清单；每次构建覆盖"
           }
           if ($LASTEXITCODE -ne 0) { throw "could not publish stable-manifest" }
+          # 3) 清掉旧的联调构建：只保留本次、正式版 v* 与 stable-manifest 清单，免得 Release 页堆一堆 net-*。
+          $pruned = @()
+          $all = gh release list --repo $repo --limit 100 --json tagName,isPrerelease,isDraft | ConvertFrom-Json
+          foreach ($item in $all) {
+            $t = $item.tagName
+            if ($t -eq $tag -or $t -eq "stable-manifest" -or -not $item.isPrerelease) { continue }
+            gh release delete $t --repo $repo --yes --cleanup-tag *> $null
+            if ($LASTEXITCODE -eq 0) { $pruned += $t }
+          }
+          if ($pruned.Count -gt 0) { Write-Host "pruned old releases: $($pruned -join ', ')" }
           @(
             "",
             "## 应用内更新",

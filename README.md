@@ -34,7 +34,6 @@
 │   ├── upstream-ref.txt             # 上游 anomalyco/hex 的 pin（commit SHA）
 │   ├── netease-baseline.json        # 网易官方更新日志 / 安装包的基线（每日核对）
 │   ├── netease_check.py             # 对比网易更新源与基线
-│   ├── netease-daily.ps1            # 本机每日拉取网易更新源（GitHub runner 连不上 youdao）
 │   └── install-netease.ps1          # 安装到可应用内更新的布局（versions\<ver>\ + 回执）
 ├── bageshuo-rs/                     # 网易叭哥说核心库：配置 / SQLite / 票据签名 / WS 协议 / 会话
 ├── bageshuo-login/                  # WebView2 登录窗口（tao + wry），取登录页 Cookie
@@ -64,6 +63,8 @@
 - 版本号：默认 `<上游 crate 版本>-net.<run_number>`，每次构建唯一（如 `3.9.1-net.33`）；
   手动 `workflow_dispatch` 时填 `release_version`（如 `1.0.0`）发正式版（非 prerelease、tag `v1.0.0`）。
   更新器只比较 `sha256`，版本号是展示文本。
+- Release 保持干净：每次构建成功只保留本次版本、正式版 `v*` 与滚动清单 `stable-manifest`，
+  旧的 `net-*` 联调预发布自动删除（`gh release delete --cleanup-tag`）。
 - **改依赖时**：先去掉 `--locked` 跑一次，把产出的 `Cargo.lock` 回填到
   `hex-shell/overlay/Cargo.lock` 再提交。
 - 上游升版本（如 3.9.0 → 3.9.1）会改 `Cargo.toml`/`Cargo.lock` 里的版本号，需同步改
@@ -105,9 +106,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps
   `https://iau-json-store.youdao.com/api/v1/runtime/projects/bageshuo/items?key=changelog`）
 - 安装包更新源：`https://codown.youdao.com/bageshuo/latest-windows.json`
 
-`hex-shell-sync.yml` 每天（北京时间 03:00）拉取并与 `hex-shell/netease-baseline.json` 对比，
-有变化就提交并在 job summary 写明。GitHub 的海外 runner 连不上 youdao，所以本机用
-`hex-shell/netease-daily.ps1`（计划任务「Hex NetEase daily check」，每天 09:00）兜底。
+`hex-shell-sync.yml` 每天（北京时间 03:00）用 curl 带重试拉取这两个源（`--connect-timeout 20 --max-time 45 --retry 2 --retry-all-errors`），
+跑 `hex-shell/netease_check.py` 与 `hex-shell/netease-baseline.json` 对比：有变化就更新基线（另存
+`netease-changelog-latest.json`）并提交到 main，同时在 job summary 写明；没变化只记一行；两个源都没拉到就标红，不静默。
+不在任何个人机器上注册计划任务，也不依赖本机 Git 凭据。需要手动核对时，在能访问 youdao 的网络里本地跑一次：
+
+```bash
+python hex-shell/netease_check.py --changelog <changelog.json> --installer <latest-windows.json>
+```
 
 ## 上游同步
 

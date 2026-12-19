@@ -28,10 +28,24 @@ const PIECE_SAMPLES: usize = 20 * 16_000;
 /// 切段时在段尾这么大的范围里找下刀点，避免切断字词。
 const CUT_WINDOW: usize = 2 * 16_000;
 
+pub(crate) use bageshuo_rs::api::client::TargetLanguage;
 pub(crate) use service::{
-    NeteaseStream, account_label, enabled, ensure_login, hot_words, switch_account,
-    transcribe_whole,
+    NeteaseStream, account_label, arm_mode, clear_mode, enabled, ensure_login, hot_words,
+    set_target_language, switch_account, target_language, target_languages, transcribe_whole,
 };
+
+/// 网易实时语音单次请求的模式。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    Polish,
+    Translate {
+        target_language: String,
+    },
+    Ask {
+        selected_text: Option<String>,
+    },
+}
 
 /// 一条网易云端热词（`/api/v1/hot-words` 返回项）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +142,67 @@ mod service {
             action: super::HotAction,
             reply: mpsc::Sender<Outcome<Vec<super::HotWord>>>,
         },
+        /// 翻译目标语言列表（`/api/v1/translation/target-languages`）。
+        TargetLanguages {
+            reply: mpsc::Sender<Outcome<Vec<super::TargetLanguage>>>,
+        },
+    }
+
+    /// 供下一次 `utterance.start` 消费的模式（由 `Ctrl+Alt+T` / `Ctrl+Alt+A` 预先装填）。
+    static NEXT_MODE: Mutex<Option<super::Mode>> = Mutex::new(None);
+
+    pub(crate) fn arm_mode(mode: super::Mode) {
+        *NEXT_MODE.lock().unwrap_or_else(|error| error.into_inner()) = Some(mode);
+    }
+
+    pub(crate) fn clear_mode() {
+        *NEXT_MODE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
+    fn take_mode() -> super::Mode {
+        if let Some(mode) = NEXT_MODE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            return mode;
+        }
+        // 无快捷键端到端自测入口：`HEX_NETEASE_MODE=translate|ask`。
+        match env_value("HEX_NETEASE_MODE")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "translate" => super::Mode::Translate {
+                target_language: target_language(),
+            },
+            "ask" => super::Mode::Ask {
+                selected_text: None,
+            },
+            _ => super::Mode::Polish,
+        }
+    }
+
+    /// 读取网易共享配置里的默认翻译目标语言（缺省 `en`）。
+    pub(crate) fn target_language() -> String {
+        text_at(&saved_settings(), &["settings", "targetLanguage"])
+            .unwrap_or_else(|| "en".to_string())
+    }
+
+    /// 把默认翻译目标语言写回网易共享配置 `bageshuo-settings-v2.json`。
+    pub(crate) fn set_target_language(code: &str) {
+        let code = code.trim();
+        if code.is_empty() {
+            return;
+        }
+        let Ok(store) = SettingsStore::with_default_dir() else {
+            return;
+        };
+        let mut settings = store.load().unwrap_or_default();
+        settings.settings.target_language = code.to_string();
+        if let Err(error) = store.save(&settings) {
+            tracing::warn!(%error, "could not save NetEase target language");
+        }
     }
 
     /// 实时流期间两个线程共享的状态。
@@ -424,7 +499,14 @@ mod service {
                 }
                 Job::HotWords { action, reply } => {
                     let outcome = match credentials {
-                        Ok(credentials) => hot_words(&credentials, action).await,
+                        Ok(credentials) => run_hot_words(&credentials, action).await,
+                        Err(error) => Err(error),
+                    };
+                    let _ = reply.send(outcome);
+                }
+                Job::TargetLanguages { reply } => {
+                    let outcome = match credentials {
+                        Ok(credentials) => run_target_languages(&credentials).await,
                         Err(error) => Err(error),
                     };
                     let _ = reply.send(outcome);
@@ -477,7 +559,7 @@ mod service {
     }
 
     /// 一次热词操作：先做增/改/删（如果有），再拉最新列表返回。
-    async fn hot_words(
+    async fn run_hot_words(
         credentials: &Credentials,
         action: super::HotAction,
     ) -> Outcome<Vec<super::HotWord>> {
@@ -511,6 +593,18 @@ mod service {
         Ok(parse_hot_words(&value))
     }
 
+    /// 拉取网易翻译目标语言列表（140+ 语种）。
+    async fn run_target_languages(
+        credentials: &Credentials,
+    ) -> Outcome<Vec<super::TargetLanguage>> {
+        let value = credentials
+            .client
+            .fetch_target_languages(&credentials.context, &credentials.meta, now_ms())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(bageshuo_rs::api::client::parse_target_languages(&value))
+    }
+
     /// Hex 的听写语言 → 网易 `utterance.start` 的 `sourceLanguage`：
     /// `auto` / 空 → `AUTO`，其余取主语言子标签（`zh-CN` → `zh`）。
     fn source_language() -> String {
@@ -523,13 +617,41 @@ mod service {
         }
     }
 
-    /// 发 `utterance.start`。口述模式：服务端先回识别结果，再回润色后的文字。
-    async fn start(session: &mut RealtimeSession) -> Outcome<()> {
+    /// 发 `utterance.start`：口述走 `POLISH`，翻译走 `TRANSLATE` + `targetLanguage`，
+    /// 问答走 `POLISH` + `selectedText`。
+    async fn start(session: &mut RealtimeSession, mode: &super::Mode) -> Outcome<()> {
         let language = source_language();
+        let (operation, target, selected_text, mode_name) = match mode {
+            super::Mode::Polish => (Operation::Polish, None, None, "polish"),
+            super::Mode::Translate { target_language } => (
+                Operation::Translate,
+                Some(target_language.clone()),
+                None,
+                "translate",
+            ),
+            super::Mode::Ask { selected_text } => (
+                Operation::Polish,
+                None,
+                selected_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(4_000).collect::<String>()),
+                "ask",
+            ),
+        };
         let mut payload =
-            StartPayload::new(Operation::Polish, None).map_err(|error| error.to_string())?;
+            StartPayload::new(operation, target.clone()).map_err(|error| error.to_string())?;
         payload.source_language = language.clone();
-        tracing::info!(source_language = %language, "netease utterance.start");
+        payload.selected_text = selected_text;
+        tracing::info!(
+            mode = mode_name,
+            operation = ?operation,
+            source_language = %language,
+            target_language = target.as_deref().unwrap_or(""),
+            has_selection = payload.selected_text.is_some(),
+            "netease utterance.start"
+        );
         session
             .start_utterance(payload)
             .await
@@ -554,11 +676,12 @@ mod service {
     async fn begin(
         credentials: &Credentials,
         warm: &mut Option<RealtimeSession>,
+        mode: &super::Mode,
     ) -> Outcome<(RealtimeSession, bool)> {
         if let Some(mut session) = warm.take() {
             if !session.is_closed() {
                 session.reset_utterance();
-                if start(&mut session).await.is_ok() {
+                if start(&mut session, mode).await.is_ok() {
                     return Ok((session, true));
                 }
             }
@@ -568,7 +691,7 @@ mod service {
         let mut session = RealtimeSession::connect(ticket)
             .await
             .map_err(|error| format!("语音服务连接失败: {error}"))?;
-        start(&mut session).await?;
+        start(&mut session, mode).await?;
         Ok((session, false))
     }
 
@@ -720,13 +843,14 @@ mod service {
     ) -> Outcome<String> {
         let mut buffered: Vec<Vec<f32>> = Vec::new();
         let mut finished = false;
-        let (mut session, reused) = begin(credentials, warm).await?;
+        let mode = take_mode();
+        let (mut session, reused) = begin(credentials, warm, &mode).await?;
         let mut ready = await_ready(&mut session, &mut audio, &mut buffered, &mut finished).await;
         if matches!(ready, Ok(Ready::No(_))) && reused {
             // 复用的连接在 ready 之前被服务端收掉（空闲超时、上一句还没收尾）：
-            // 换一条新连接，攒下的音频照发。
+            // 换一条新连接，攒下的音频照发，保持本次模式不变。
             session.close().await;
-            let (fresh, _) = begin(credentials, warm).await?;
+            let (fresh, _) = begin(credentials, warm, &mode).await?;
             session = fresh;
             ready = await_ready(&mut session, &mut audio, &mut buffered, &mut finished).await;
         }
@@ -1098,6 +1222,19 @@ mod service {
             Err(RecvTimeoutError::Disconnected) => Err("语音服务已停止".into()),
         }
     }
+
+    /// 在调用线程上阻塞地拉取翻译目标语言列表（UI 在工作线程里调它）。
+    pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {
+        let (reply, replies) = mpsc::channel();
+        jobs()
+            .send(Job::TargetLanguages { reply })
+            .map_err(|_| "语音服务没有启动".to_string())?;
+        match replies.recv_timeout(Duration::from_secs(20)) {
+            Ok(outcome) => outcome,
+            Err(RecvTimeoutError::Timeout) => Err("语音服务没有及时返回结果，请重试".into()),
+            Err(RecvTimeoutError::Disconnected) => Err("语音服务已停止".into()),
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1117,6 +1254,16 @@ mod service {
     pub(crate) fn account_label() -> Option<String> {
         None
     }
+
+    pub(crate) fn arm_mode(_mode: super::Mode) {}
+
+    pub(crate) fn clear_mode() {}
+
+    pub(crate) fn target_language() -> String {
+        "en".to_string()
+    }
+
+    pub(crate) fn set_target_language(_code: &str) {}
 
     pub(crate) fn switch_account() -> Outcome<()> {
         Err("the speech service is only built for Windows".into())
@@ -1152,6 +1299,10 @@ mod service {
     }
 
     pub(crate) fn hot_words(_action: super::HotAction) -> Outcome<Vec<super::HotWord>> {
+        Err("the speech service is only built for Windows".into())
+    }
+
+    pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {
         Err("the speech service is only built for Windows".into())
     }
 }

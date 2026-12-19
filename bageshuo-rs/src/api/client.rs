@@ -43,6 +43,69 @@ pub const ENV_TOKEN: &str = "BAGESHUO_TOKEN";
 /// 环境变量：Cookie 头覆盖（调试/自动化测试用）。
 pub const ENV_COOKIE: &str = "BAGESHUO_COOKIE";
 
+/// 翻译目标语言条目（`/api/v1/translation/target-languages` 返回 `data.value[]`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetLanguage {
+    pub code: String,
+    pub label: String,
+    pub native_label: String,
+}
+
+impl TargetLanguage {
+    /// 用于下拉菜单展示：`中文 (简体中文)`；两标签相同时只显示一个。
+    pub fn display_name(&self) -> String {
+        if self.native_label.is_empty() || self.native_label == self.label {
+            if self.label.is_empty() {
+                self.code.clone()
+            } else {
+                self.label.clone()
+            }
+        } else if self.label.is_empty() {
+            self.native_label.clone()
+        } else {
+            format!("{} ({})", self.native_label, self.label)
+        }
+    }
+}
+
+/// 解析 `/api/v1/translation/target-languages` 响应（`data.value` 数组或裸数组）。
+pub fn parse_target_languages(value: &serde_json::Value) -> Vec<TargetLanguage> {
+    let items = value
+        .get("value")
+        .and_then(|v| v.as_array())
+        .or_else(|| value.as_array());
+    let Some(items) = items else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let code = item
+            .get("code")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        if code.is_empty() {
+            continue;
+        }
+        let label = item
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        let native_label = item
+            .get("nativeLabel")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        out.push(TargetLanguage {
+            code: code.to_string(),
+            label: label.to_string(),
+            native_label: native_label.to_string(),
+        });
+    }
+    out
+}
+
 /// 票据 / 业务接口客户端。
 #[derive(Clone)]
 pub struct ApiClient {
@@ -424,6 +487,23 @@ mod tests {
     fn truncate_keeps_short_text() {
         assert_eq!(truncate("abc", 10), "abc");
         assert_eq!(truncate("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn parses_target_languages_envelope() {
+        let data = serde_json::json!({
+            "value": [
+                {"code": "zh-CHS", "label": "中文", "nativeLabel": "简体中文"},
+                {"code": "en", "label": "英文", "nativeLabel": "English"},
+                {"code": "", "label": "空"}
+            ]
+        });
+        let langs = parse_target_languages(&data);
+        assert_eq!(langs.len(), 2);
+        assert_eq!(langs[0].code, "zh-CHS");
+        assert_eq!(langs[0].display_name(), "简体中文 (中文)");
+        assert_eq!(langs[1].code, "en");
+        assert_eq!(langs[1].display_name(), "English (英文)");
     }
 
     #[test]

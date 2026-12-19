@@ -1,0 +1,274 @@
+diff --git a/src/windows.rs b/src/windows.rs
+index 23ac280..c810f18 100644
+--- a/src/windows.rs
++++ b/src/windows.rs
+@@ -6,6 +6,7 @@ pub(crate) mod full_screen;
+ pub(crate) mod gpu_fallback;
+ pub(crate) mod input;
+ pub(crate) mod login_item;
++pub(crate) mod netease_actions;
+ pub(crate) mod paste;
+ pub(crate) mod raw_input;
+ pub(crate) mod rune;
+diff --git a/src/windows/app.rs b/src/windows/app.rs
+index b7554d3..9bbbb98 100644
+--- a/src/windows/app.rs
++++ b/src/windows/app.rs
+@@ -667,6 +667,9 @@ impl WindowsDesktopHost {
+         let (updates, update_receiver) = mpsc::channel();
+         let (swap_failure_sender, swap_failures) = mpsc::channel();
+         let (commands, command_receiver) = mpsc::channel();
++        if crate::transcription::engine::netease::enabled() {
++            crate::windows::netease_actions::install(commands.clone());
++        }
+         let event_path = self.event_path.clone();
+         let config = crate::windows::dictation::WindowsDictationConfig {
+             swap_failures: Some(swap_failure_sender),
+diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
+index cb4826f..9273119 100644
+--- a/src/windows/dictation.rs
++++ b/src/windows/dictation.rs
+@@ -686,6 +686,7 @@ pub fn run(
+         }
+         // A tray or `hex` command acts as its shortcut would, at once; a
+         // printing stop's reply rides with the capture it finishes.
++        crate::windows::netease_actions::set_recording(phase.is_dictating());
+         let mut print = None;
+         while !phase.is_finishing()
+             && let Some((action, occurred_at, deliberate, flavour)) = next_action(
+diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
+index de4abac..145a1af 100644
+--- a/src/rune_ui/general.rs
++++ b/src/rune_ui/general.rs
+@@ -148,7 +148,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+             rows.push(row.into());
+         }
+     }
+-    if crate::transcription::engine::netease::ui_enabled() { rows.push(netease_account::row(ui, p)); }
++    if crate::transcription::engine::netease::ui_enabled() { rows.extend(netease_account::rows(ui, p, layer)); }
+     rows.push(language_row(ui, p, layer).into());
+     rows.extend(chinese::rows(ui, p, layer));
+     if crate::transcription::engine::netease::ui_enabled() { return rows; }
+diff --git a/src/rune_ui/general/netease_account.rs b/src/rune_ui/general/netease_account.rs
+index ddafb24..7d18016 100644
+--- a/src/rune_ui/general/netease_account.rs
++++ b/src/rune_ui/general/netease_account.rs
+@@ -1,17 +1,103 @@
+-//! 网易版的账号行：语音引擎是网易云端，通用页显示当前登录的账号和“切换账号”。
++//! 网易版的账号与翻译/问答设置行：语音引擎是网易云端，通用页显示当前登录账号、
++//! “切换账号”和翻译目标语言（支持从网易云端拉取 140+ 语种）。
+ //! 放在单独文件里，免得 general.rs 超过仓库的 1500 行源码上限（code_shape_tests.rs）。
+ 
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Mutex, OnceLock};
++
++use super::super::controls::{nested, setting_row};
+ use super::*;
++use crate::transcription::engine::netease::{self, TargetLanguage};
++
++const FALLBACK_LANGUAGES: &[(&str, &str)] = &[
++    ("zh-CHS", "简体中文 (中文)"),
++    ("en", "English (英文)"),
++    ("ja", "日本語 (日语)"),
++    ("ko", "한국어 (韩语)"),
++    ("ru", "Русский (俄语)"),
++    ("de", "Deutsch (德语)"),
++    ("fr", "Français (法语)"),
++    ("es", "Español (西班牙语)"),
++    ("pt", "Português (葡萄牙语)"),
++    ("it", "Italiano (意大利语)"),
++    ("ar", "العربية (阿拉伯语)"),
++    ("th", "ไทย (泰语)"),
++    ("vi", "Tiếng Việt (越南语)"),
++    ("id", "Bahasa Indonesia (印尼语)"),
++    ("tr", "Türkçe (土耳其语)"),
++    ("uk", "Українська (乌克兰语)"),
++    ("pl", "Polski (波兰语)"),
++];
++
++static CLOUD_LANGUAGES: OnceLock<Mutex<Option<Vec<TargetLanguage>>>> = OnceLock::new();
++static FETCHING: AtomicBool = AtomicBool::new(false);
++
++fn cloud_languages() -> &'static Mutex<Option<Vec<TargetLanguage>>> {
++    CLOUD_LANGUAGES.get_or_init(|| Mutex::new(None))
++}
++
++fn ensure_languages_loaded(ui: &Ui) {
++    if netease::account_label().is_none() {
++        return;
++    }
++    if cloud_languages()
++        .lock()
++        .unwrap_or_else(|error| error.into_inner())
++        .is_some()
++    {
++        return;
++    }
++    if FETCHING.swap(true, Ordering::SeqCst) {
++        return;
++    }
++    let waker = ui.modes.waker.clone();
++    let _ = std::thread::Builder::new()
++        .name("netease-target-languages".into())
++        .spawn(move || {
++            if let Ok(langs) = netease::target_languages()
++                && !langs.is_empty()
++            {
++                *cloud_languages()
++                    .lock()
++                    .unwrap_or_else(|error| error.into_inner()) = Some(langs);
++                if let Some(waker) = &waker {
++                    waker();
++                }
++            }
++            FETCHING.store(false, Ordering::SeqCst);
++        });
++}
++
++fn language_choices() -> Vec<(String, String)> {
++    if let Some(list) = cloud_languages()
++        .lock()
++        .unwrap_or_else(|error| error.into_inner())
++        .as_ref()
++        && !list.is_empty()
++    {
++        return list
++            .iter()
++            .map(|lang| (lang.code.clone(), lang.display_name()))
++            .collect();
++    }
++    FALLBACK_LANGUAGES
++        .iter()
++        .map(|(code, name)| ((*code).to_string(), (*name).to_string()))
++        .collect()
++}
++
++/// 通用页网易区块：账号行 + 翻译目标语言与翻译/问答快捷键说明行。
++pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
++    let _ = ui;
++    ensure_languages_loaded(ui);
+ 
+-/// 通用页“账号”一行：已登录时显示脱敏的手机号/昵称，未登录时提示听写会打开登录窗口。
+-pub(super) fn row(ui: &Ui, p: Paint) -> CardRow {
+     let press = |ui: &mut Ui, _: &mut Tx| {
+         #[cfg(target_os = "windows")]
+         ui.send(Request::NetEaseSwitchAccount);
+         #[cfg(not(target_os = "windows"))]
+         let _ = ui;
+     };
+-    let (description, color) = match crate::transcription::engine::netease::account_label() {
++    let (description, color) = match netease::account_label() {
+         Some(name) => (tr_fill("Signed in as {}", &name), p.muted()),
+         None => (
+             tr("Not signed in. Dictation asks you to sign in.").to_string(),
+@@ -25,7 +111,7 @@ pub(super) fn row(ui: &Ui, p: Paint) -> CardRow {
+         ButtonKind::Secondary,
+         press,
+     );
+-    icon_described_row(
++    let account_row = icon_described_row(
+         p,
+         "netease-account",
+         &GLOBE,
+@@ -33,5 +119,44 @@ pub(super) fn row(ui: &Ui, p: Paint) -> CardRow {
+         Some((description, color)),
+         control,
+     )
+-    .into()
++    .into();
++
++    let choices = language_choices();
++    let current = netease::target_language();
++    let selected = choices
++        .iter()
++        .position(|(code, _)| code.eq_ignore_ascii_case(&current))
++        .unwrap_or_else(|| {
++            choices
++                .iter()
++                .position(|(code, _)| code == "en")
++                .unwrap_or(0)
++        });
++    let labels: Vec<String> = choices.iter().map(|(_, label)| label.clone()).collect();
++    let codes: Vec<String> = choices.iter().map(|(code, _)| code.clone()).collect();
++    let picker = quiet_select(
++        ui,
++        p,
++        Menu::Pick("netease-target-language"),
++        "netease-target-language-control".to_string(),
++        tr("Translate target"),
++        labels,
++        selected,
++        move |_ui, index| {
++            if let Some(code) = codes.get(index) {
++                netease::set_target_language(code);
++            }
++        },
++        layer,
++    );
++    let translate_row = nested(setting_row(
++        p,
++        "netease-target-language",
++        tr("Translate target"),
++        Some(tr("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.")),
++        picker,
++    ))
++    .into();
++
++    vec![account_row, translate_row]
+ }
+diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
+index a9ed574..a6b007b 100644
+--- a/src/desktop/i18n/netease_account.rs
++++ b/src/desktop/i18n/netease_account.rs
+@@ -20,6 +20,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+     ("Couldn't update hot words: {}", ["Nie udało się zaktualizować słów kluczowych: {}", "无法更新热词：{}", "ホットワードを更新できませんでした: {}", "Hotwords konnten nicht aktualisiert werden: {}", "No se pudieron actualizar las palabras clave: {}", "Не вдалося оновити гарячі слова: {}"]),
+     ("Please enter a hot word.", ["Wpisz słowo kluczowe.", "请输入热词。", "ホットワードを入力してください。", "Bitte ein Hotword eingeben.", "Introduce una palabra clave.", "Введіть гаряче слово."]),
+     ("Hot words are up to 64 characters.", ["Słowo kluczowe może mieć do 64 znaków.", "热词最多 64 个字符。", "ホットワードは 64 文字以内です。", "Hotwords dürfen bis zu 64 Zeichen lang sein.", "Las palabras clave admiten hasta 64 caracteres.", "Гаряче слово може містити до 64 символів."]),
++    ("Translate target", ["Język tłumaczenia", "翻译目标语言", "翻訳先の言語", "Zielsprache", "Idioma de destino", "Мова перекладу"]),
++    ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", ["Ctrl+Alt+T tłumaczy, Ctrl+Alt+A pyta o zaznaczony tekst.", "Ctrl+Alt+T 翻译，Ctrl+Alt+A 对选中文本提问。", "Ctrl+Alt+T で翻訳、Ctrl+Alt+A で選択テキストに質問します。", "Ctrl+Alt+T übersetzt, Ctrl+Alt+A fragt zum markierten Text.", "Ctrl+Alt+T traduce, Ctrl+Alt+A pregunta sobre el texto seleccionado.", "Ctrl+Alt+T перекладає, Ctrl+Alt+A запитує про виділений текст."]),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -40,6 +42,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+     ("Couldn't update hot words: {}", "Impossible de mettre à jour les mots-clés : {}"),
+     ("Please enter a hot word.", "Veuillez saisir un mot-clé."),
+     ("Hot words are up to 64 characters.", "Les mots-clés sont limités à 64 caractères."),
++    ("Translate target", "Langue cible"),
++    ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T traduit, Ctrl+Alt+A pose une question sur le texte sélectionné."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -60,6 +64,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+     ("Couldn't update hot words: {}", "Não foi possível atualizar as palavras-chave: {}"),
+     ("Please enter a hot word.", "Digite uma palavra-chave."),
+     ("Hot words are up to 64 characters.", "As palavras-chave têm no máximo 64 caracteres."),
++    ("Translate target", "Idioma de destino"),
++    ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T traduz, Ctrl+Alt+A pergunta sobre o texto selecionado."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -80,6 +86,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+     ("Couldn't update hot words: {}", "Не удалось обновить ключевые слова: {}"),
+     ("Please enter a hot word.", "Введите ключевое слово."),
+     ("Hot words are up to 64 characters.", "Длина ключевого слова — до 64 символов."),
++    ("Translate target", "Язык перевода"),
++    ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T переводит, Ctrl+Alt+A задаёт вопрос о выделенном тексте."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -100,6 +108,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+     ("Couldn't update hot words: {}", "A kulcsszavak frissítése sikertelen: {}"),
+     ("Please enter a hot word.", "Adjon meg egy kulcsszót."),
+     ("Hot words are up to 64 characters.", "A kulcsszavak legfeljebb 64 karakteresek lehetnek."),
++    ("Translate target", "Célnyelv"),
++    ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "A Ctrl+Alt+T fordít, a Ctrl+Alt+A a kijelölt szövegről kérdez."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -120,4 +130,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
+     ("Couldn't update hot words: {}", "Anahtar kelimeler güncellenemedi: {}"),
+     ("Please enter a hot word.", "Lütfen bir anahtar kelime girin."),
+     ("Hot words are up to 64 characters.", "Anahtar kelimeler en fazla 64 karakter olabilir."),
++    ("Translate target", "Çeviri hedefi"),
++    ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T çevirir, Ctrl+Alt+A seçili metin hakkında sorar."),
+ ];

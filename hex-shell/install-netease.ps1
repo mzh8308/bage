@@ -1,4 +1,4 @@
-# 把网易版 hex.exe 安装成「可应用内更新」的布局（与上游 Setup.exe 的布局一致）：
+﻿# 把网易版 hex.exe 安装成「可应用内更新」的布局（与上游 Setup.exe 的布局一致）：
 #   %APPDATA%\hex\versions\<version>\hex.exe   （hex.exe --version 报的版本号）
 #   %APPDATA%\hex\current-version              （一行版本号）
 #   %APPDATA%\hex\install.json                 （direct 安装回执，更新器认这个）

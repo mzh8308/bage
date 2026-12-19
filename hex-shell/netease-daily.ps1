@@ -1,4 +1,4 @@
-# 每天拉一次网易叭哥说的更新日志（bug.youdao.com/#/changelog 的数据源）和安装包更新源，
+﻿# 每天拉一次网易叭哥说的更新日志（bug.youdao.com/#/changelog 的数据源）和安装包更新源，
 # 与本仓 hex-shell/netease-baseline.json 对比。有变化就提交并推送到 main，并在
 # %LOCALAPPDATA%\hex\netease-updates.log 记一行。
 #

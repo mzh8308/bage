@@ -1,71 +1,118 @@
-# 网易叭哥说 · Rust 重构工作区
+# Hex（网易叭哥说内核版）
 
-网易叭哥说 Windows 桌面端（v1.3.2 / Tauri 2 + WebView2）的纯 Rust 重构：
-主程序为 **GPUI 原生桌面应用（`bageshuo-gpui`）**，核心协议/音频/存储逻辑在 **`bageshuo-rs`**。
+把 [anomalyco/hex](https://github.com/anomalyco/hex) 的界面（Rune / wgpu，原生 Rust）原样保留，
+内核换成**网易叭哥说的云端实时语音**：不在本地跑任何语音模型，不下载模型，打开即用、登录即说。
+日常中文语音输入：听写、自动粘贴、历史记录、替换词、词典/热词、实时文字，以及翻译与问答（规划中）。
 
-> 安全声明：仓库**不含任何真实密钥、Token、账号凭据**。凭据字段（`accountSessionToken`、
-> `login.pci/pc` 等）在调研资料中已脱敏；运行时从本机用户配置读取，不入仓库、不落日志。
-> 实时语音签名凭据与官方客户端一致内置于程序（开箱即用），可在运行时用环境变量
-> `BAGESHUO_SECRET` / `BAGESHUO_KEY_ID` 覆盖以切换测试环境。
-> 登录态来自用户本机配置的 `login` 段（`login.cookies` 会话 Cookie），不入仓库、不落日志。
+仓库里**不保存 Hex 源码**：每次 CI 按固定上游 commit 拉取，叠加 `hex-shell/overlay/` 与
+`hex-shell/patches/*.patch` 后编译。上游升级 = 改一个 commit 号 + 验补丁。
+
+> 安全声明：仓库不含任何密钥、Token、账号凭据。网易登录态只存在本机
+> `%APPDATA%\com.bageshuo\bageshuo-settings-v2.json` 的 `login.cookies` 里，不入仓库、不落日志。
+> 实时语音签名凭据与官方客户端一致内置于 `bageshuo-rs`，可用环境变量 `BAGESHUO_SECRET` /
+> `BAGESHUO_KEY_ID` 覆盖。
 
 ## 目录结构
 
 ```
-bageshuo-rewrite/
-├── bageshuo-gpui/               # GPUI 原生桌面主程序（成品）
-│   ├── src/                     # main / state / views / runtime / tray / overlay
-│   ├── assets/                  # 图标与字体素材
-│   └── installer/               # Windows NSIS 安装脚本 + 绿色版说明（CI 打包）
-├── bageshuo-rs/                 # 纯 Rust 核心库 + CLI：配置 / SQLite / 票据 / WS / 音频 / 听写链路
-│   └── src/
-├── bageshuo-native/             # wry 原生 WebView2 壳（加载原版前端，仅作对照）
-├── rune-poc/                    # Rune 自绘复刻验证（历史页，像素级）
-├── rune-green/                  # Rune 复刻绿色版（历史归档，旧 exe 已移除）
-├── reference/                   # 原版调研资料（文档 / 素材 / 数据形状 / 截图）
-├── docs/
-│   └── GPUI-REWRITE-PLAN.md     # GPUI 重构任务规划
-└── .github/workflows/ci.yml     # fmt → Windows 测试/Clippy → GPUI 构建与安装包
+.
+├── hex-shell/                       # Hex 壳（网易版）的全部改造
+│   ├── overlay/                     # 整文件覆盖到上游源码上的文件
+│   │   ├── Cargo.lock               # 锁定的依赖图（--locked 构建）
+│   │   └── src/transcription/engine/netease.rs   # 网易实时语音引擎（WebSocket 流式）
+│   ├── patches/                     # 依次 git apply 到上游的补丁
+│   │   ├── 0001-netease-engine.patch        # 引擎接入：转写走网易，堵死本地模型加载
+│   │   ├── 0002-netease-ui.patch            # 界面：网易账号行、按网易能力裁剪
+│   │   ├── 0003-netease-updates-live.patch  # 应用内更新指向本仓清单；实时文字
+│   │   └── 0004-netease-live-text-toggle.patch  # 实时文字恢复为开关
+│   ├── upstream-ref.txt             # 上游 anomalyco/hex 的 pin（commit SHA）
+│   ├── netease-baseline.json        # 网易官方更新日志 / 安装包的基线（每日核对）
+│   ├── netease_check.py             # 对比网易更新源与基线
+│   ├── netease-daily.ps1            # 本机每日拉取网易更新源（GitHub runner 连不上 youdao）
+│   └── install-netease.ps1          # 安装到可应用内更新的布局（versions\<ver>\ + 回执）
+├── bageshuo-rs/                     # 网易叭哥说核心库：配置 / SQLite / 票据签名 / WS 协议 / 会话
+├── bageshuo-login/                  # WebView2 登录窗口（tao + wry），取登录页 Cookie
+├── bageshuo-gpui/                   # 网易叭哥说 GPUI 原生桌面版（独立成品，见下文）
+├── bageshuo-native/                 # wry 原生 WebView2 壳（对照用）
+├── rune-poc/  rune-green/           # 早期 Rune 复刻验证（历史归档）
+├── reference/                       # 原版调研资料（文档 / 素材 / 数据形状）
+├── docs/                            # GPUI 版规划
+└── .github/workflows/
+    ├── hex-shell.yml                # 构建 Hex 网易版 + 发布 Release 与更新清单
+    ├── hex-shell-sync.yml           # 每日：上游 Hex 同步 + 网易更新源核对
+    └── ci.yml                       # bageshuo-rs / bageshuo-gpui 的 fmt、test、clippy、打包
 ```
 
-## 当前进展
+## 构建（全部走 GitHub Actions）
 
-- **`bageshuo-gpui`（主程序）**：GPUI 0.2 原生界面，已完成首页 / 历史 / 词典 / 使用情况 / 设置 / 账户 /
-  权限 / 快捷键录制等页面；听写、翻译、问答链路（全局热键 → 音频采集 → WebSocket → 润色/翻译 →
-  自动粘贴 → 落历史）已接通；系统托盘、录音浮层、设置持久化（与原版 `bageshuo-settings-v2.json`
-  兼容）均已实现。
-- **`bageshuo-rs`（核心库）**：100+ 项单元/集成测试覆盖配置清洗、SQLite 存储与备份、历史解析、
-  票据签名、WebSocket 协议、音频分帧/重采样/抗混叠、热键组合解析、听写链路后处理等。
-- **CI**：`fmt`（三套 crate）→ Windows 上 `bageshuo-rs` test + clippy（`-D warnings`）与
-  `bageshuo-gpui` test + clippy → release 构建、绿色版 zip 与 NSIS 安装包上传，打 tag 自动发布 Release。
+不需要本地 Rust 工具链。
 
-## 构建与测试
+- **Hex 网易版**：`.github/workflows/hex-shell.yml`，push 到 `main` 或手动 `workflow_dispatch`
+  （可填 `hex_ref` 指定上游 commit/tag）。
+  流程：检出 `anomalyco/hex@<upstream-ref.txt>` → 铺 `hex-shell/overlay/` → 依次
+  `git apply hex-shell/patches/*.patch` → `cargo build --release --locked`（约 25 分钟）。
+- 产物：Actions artifact `hex-windows-x86_64`（`hex.exe`），同时自动发布
+  - Release `net-<版本>`（prerelease）：`hex.exe`；
+  - 滚动 Release `stable-manifest`：`stable.json`（应用内更新清单）。
+- 版本号：`<上游 crate 版本>-net.<run_number>`，每次构建唯一（如 `3.9.1-net.28`）。
+- **改依赖时**：先去掉 `--locked` 跑一次，把产出的 `Cargo.lock` 回填到
+  `hex-shell/overlay/Cargo.lock` 再提交。
+- 上游升版本（如 3.9.0 → 3.9.1）会改 `Cargo.toml`/`Cargo.lock` 里的版本号，需同步改
+  `hex-shell/overlay/Cargo.lock` 里 `name = "hex"` 的 `version`。
 
-统一在 GitHub Actions 上编译（`.github/workflows/ci.yml`）：
+### 补丁怎么改
 
-```bash
-# 本地可运行的核心库检查
-cd bageshuo-rs
-cargo test --all-targets
-cargo clippy --all-targets -- -D warnings
+`hex-shell/overlay/src/transcription/engine/netease.rs` 是整文件覆盖，直接改。
+`patches/*.patch` 是统一 diff（LF）：在临时副本
+`上游 + overlay + 全部补丁` 上改，`git diff` 导出，并保证 `git apply --check
+--ignore-whitespace` 能在干净的上游检出上依次通过（`hex-shell-sync.yml` 每天会验证）。
+
+## 安装与应用内更新
+
+```powershell
+# 从本仓最新 net-* Release 下载并安装（或 -Exe <hex.exe 路径> 装本地文件）
+powershell -NoProfile -ExecutionPolicy Bypass -File hex-shell\install-netease.ps1 -Release
 ```
 
-实时转写端到端联调（默认忽略，需本机真实登录 Cookie）：
+安装脚本把文件放到 `%APPDATA%\hex\versions\<版本>\hex.exe`，写 `current-version`、
+`install.json` 回执和开始菜单快捷方式。之后 Hex 左下角的 **检查更新** 会读本仓的
+`stable.json`，下载并校验 sha256，装进 `versions\<新版本>`，按钮变成 **重启以更新**，点击即自动换版。
 
-```bash
-BAGESHUO_COOKIE='DICT_UT=...; DICT_SESS=...; DICT_LOGIN=...' \
-BAGESHUO_TEST_PCM=/path/to/speech.pcm \
-  cargo test --test e2e_realtime -- --ignored --nocapture --test-threads=1
-```
+## 网易叭哥说更新源（每日）
 
-运行配置（Windows）：
+- 官方更新日志：<https://bug.youdao.com/#/changelog>（数据源
+  `https://iau-json-store.youdao.com/api/v1/runtime/projects/bageshuo/items?key=changelog`）
+- 安装包更新源：`https://codown.youdao.com/bageshuo/latest-windows.json`
 
-- 配置与历史库位于 `%APPDATA%\com.bageshuo\`（与原版数据结构兼容）。
-- API 地址与 Token 解析优先级：环境变量 `BAGESHUO_BASE_URL` / `BAGESHUO_TOKEN` >
-  设置里的 `realtimeServerBaseUrl` / `accountSessionToken` > 默认地址。
+`hex-shell-sync.yml` 每天（北京时间 03:00）拉取并与 `hex-shell/netease-baseline.json` 对比，
+有变化就提交并在 job summary 写明。GitHub 的海外 runner 连不上 youdao，所以本机用
+`hex-shell/netease-daily.ps1`（计划任务「Hex NetEase daily check」，每天 09:00）兜底。
 
-## 打包与发布
+## 上游同步
 
-- Windows 安装包由 CI 基于 `bageshuo-gpui/installer/bageshuo.nsi` 生成
-  `bageshuo-setup-x64.exe`，绿色版生成 `bageshuo-windows-x64-portable.zip`，随 tag 发布到 GitHub Releases。
-- 仓库不再保存旧构建产物（`.exe`），历史版本请从 Releases 下载。
+`hex-shell/upstream-ref.txt` 是上游 `anomalyco/hex` 的 pin。`hex-shell-sync.yml` 每天取
+上游 `dev` 最新提交：与本仓 pin 相同则跳过；有更新则下载源码、铺 overlay、`git apply --check`
+全部补丁——干净就更新 pin 并触发一次构建，冲突就红、不更新 pin 等人工改补丁。
+
+## 运行与调试环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `HEX_ENGINE=local` | 切回上游原版：本地语音模型（逃生通道） |
+| `HEX_APPLICATION_SUPPORT_DIR=<dir>` | 独立数据目录（设置、历史、日志、模型都隔离；测试用） |
+| `HEX_AUDIO_FIXTURE=<wav>` | 用 WAV 文件按实时节奏代替麦克风（无麦克风端到端测试） |
+| `BAGESHUO_COOKIE` / `BAGESHUO_BASE_URL` / `BAGESHUO_TOKEN` | 覆盖网易登录态 / 网关地址 / 账号 Token |
+| `BAGESHUO_SECRET` / `BAGESHUO_KEY_ID` | 覆盖票据签名凭据（测试环境） |
+
+## 数据位置
+
+- Hex 设置/历史/日志：`%APPDATA%\hex`（日志在 `%LOCALAPPDATA%\hex\logs`，可用 `hex logs` 查看）
+- 网易登录态与配置：`%APPDATA%\com.bageshuo\bageshuo-settings-v2.json`（`login.cookies`）
+- 本地 API：`%APPDATA%\hex\local-api.json`（`/health`、`/dictations`、`/transcriptions` 等，供脚本驱动）
+
+## 网易叭哥说 GPUI 原生版（`bageshuo-gpui` + `bageshuo-rs`）
+
+与 Hex 壳并存的独立成品：GPUI 0.2 原生界面（首页 / 历史 / 词典 / 使用情况 / 设置 / 账户 / 权限 /
+快捷键录制），听写、翻译、问答链路（全局热键 → 音频采集 → WebSocket → 润色/翻译 → 自动粘贴 →
+落历史）已接通，配置与 `bageshuo-settings-v2.json` 兼容。`ci.yml` 负责其 fmt / test / clippy /
+release 构建与 NSIS 安装包（`bageshuo-setup-x64.exe`、绿色版 zip），打 tag 发布 Release。

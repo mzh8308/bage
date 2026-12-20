@@ -33,7 +33,7 @@ pub(crate) use service::{
     NeteaseStream, account_label, apply_punctuation_preferences, arm_mode, clear_mode, enabled,
     ensure_login, hot_words, punctuation_to_space, remove_trailing_period, set_punctuation_to_space,
     set_remove_trailing_period, set_target_language, set_whisper_mode, switch_account,
-    target_language, target_languages, transcribe_whole, whisper_mode,
+    target_language, submit_correction, take_last_generation, target_languages, transcribe_whole, whisper_mode,
 };
 
 /// 小声拾音（`whisperMode`）的客户端音频处理：噪声门 + 自适应增益 + 软限幅。
@@ -100,8 +100,6 @@ pub(crate) struct HotWord {
     pub(crate) editable: bool,
 }
 
-/// 一次热词操作：读列表，或先增/改/删再读回最新列表。
-#[derive(Clone, Debug, PartialEq, Eq)]
 /// 最近一次云端润色/翻译的元信息，供实验性「改字自动学习热词」上报纠错使用。
 #[derive(Debug, Clone)]
 pub(crate) struct GenerationMeta {
@@ -110,6 +108,8 @@ pub(crate) struct GenerationMeta {
     pub(crate) original_text: String,
 }
 
+/// 一次热词操作：读列表，或先增/改/删再读回最新列表。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HotAction {
     List,
     Add(String),
@@ -921,12 +921,10 @@ mod service {
         original_text: &str,
         edited_text: &str,
     ) {
-        let Ok(client) = ApiClient::new(None, Some(credentials.cookie.clone())) else {
-            return;
-        };
         let now = now_ms();
         let finished_at = now.to_string();
-        if let Err(error) = client
+        if let Err(error) = credentials
+            .client
             .submit_generation_correction(
                 &credentials.context,
                 &credentials.meta,
@@ -944,12 +942,10 @@ mod service {
     }
 
     async fn run_auto_add_hot_words(credentials: &Credentials, words: &[String]) {
-        let Ok(client) = ApiClient::new(None, Some(credentials.cookie.clone())) else {
-            return;
-        };
         let mut added = Vec::new();
         for word in words {
-            if client
+            if credentials
+                .client
                 .add_hot_word(&credentials.context, &credentials.meta, now_ms(), word)
                 .await
                 .is_ok()

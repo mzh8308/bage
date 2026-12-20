@@ -924,12 +924,13 @@ mod service {
         let Ok(client) = ApiClient::new(None, Some(credentials.cookie.clone())) else {
             return;
         };
-        let finished_at = chrono::Utc::now().to_rfc3339();
+        let now = now_ms();
+        let finished_at = now.to_string();
         if let Err(error) = client
             .submit_generation_correction(
                 &credentials.context,
                 &credentials.meta,
-                now_ms(),
+                now,
                 generation_id,
                 operation_type,
                 original_text,

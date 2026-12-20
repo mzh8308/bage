@@ -382,7 +382,6 @@ fn run_windows_login(store: &SettingsStore, device_id: &str) -> LoginResult {
     });
 
     let cookie = finished_cookie.borrow_mut().take();
-    drop(webview);
     drop(web_context);
     drop(window);
     drop(event_loop);

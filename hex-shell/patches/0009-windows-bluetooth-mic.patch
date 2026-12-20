@@ -1,0 +1,869 @@
+diff --git a/src/audio.rs b/src/audio.rs
+index 397854e..af02267 100644
+--- a/src/audio.rs
++++ b/src/audio.rs
+@@ -62,7 +62,7 @@ pub use devices::{InputDevices, input_devices};
+ /// listeners read it; macOS has no such reopen).
+ #[cfg(any(target_os = "linux", target_os = "windows"))]
+ pub(crate) use interruption::capture_idle;
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "macos", target_os = "windows"))]
+ pub(crate) use open::bluetooth_idle_device;
+ #[cfg(target_os = "macos")]
+ pub use open::open_dictation_input;
+diff --git a/src/audio/linger.rs b/src/audio/linger.rs
+index 4fe8be1..d1d2aa8 100644
+--- a/src/audio/linger.rs
++++ b/src/audio/linger.rs
+@@ -56,7 +56,7 @@ impl MicrophoneLinger {
+     }
+ 
+     /// The configured post-capture window, if any.
+-    #[cfg(target_os = "macos")]
++    #[cfg(any(target_os = "macos", target_os = "windows"))]
+     pub(crate) fn configured_window(&self) -> Option<Duration> {
+         #[cfg(test)]
+         if self.window.is_some() {
+diff --git a/src/audio/open.rs b/src/audio/open.rs
+index a09efa5..4a7b15e 100644
+--- a/src/audio/open.rs
++++ b/src/audio/open.rs
+@@ -503,7 +503,7 @@ fn open_pinned_source(
+ 
+ /// Returns the resolved device's name when dictation's configured input
+ /// lands on [`Transport::Bluetooth`], without opening any audio stream.
+-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
++#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+ pub(super) fn resolved_bluetooth_device(
+     device_override: Option<&str>,
+     selected: Option<&str>,
+@@ -533,9 +533,9 @@ pub(super) fn resolved_bluetooth_device(
+ }
+ 
+ /// When dictation's configured input resolves to a Bluetooth microphone,
+-/// returns its name without opening a CoreAudio stream so idle startup and
++/// returns its name without opening an audio stream so idle startup and
+ /// selection checks never flip a headset into call audio.
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "macos", target_os = "windows"))]
+ pub(crate) fn bluetooth_idle_device(
+     device_override: Option<&str>,
+     selected_device: Option<&str>,
+diff --git a/src/audio/recovering.rs b/src/audio/recovering.rs
+index 3410b09..0c2e8f9 100644
+--- a/src/audio/recovering.rs
++++ b/src/audio/recovering.rs
+@@ -200,7 +200,7 @@ pub struct RecoveringAudioInput {
+     resolved_device: Option<(String, Option<String>)>,
+     /// Transport of the last resolved or installed microphone, retained across
+     /// idle closes so Bluetooth auto-release stays active while closed.
+-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
++    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+     last_transport: Option<super::transport::Transport>,
+     active_revision: u64,
+     recovery: MicrophoneRecovery,
+@@ -310,7 +310,7 @@ impl RecoveringAudioInput {
+     }
+ 
+     /// Starts closed because the configured input resolved to Bluetooth.
+-    #[cfg(target_os = "macos")]
++    #[cfg(any(target_os = "macos", target_os = "windows"))]
+     pub(crate) fn closed_for_bluetooth(
+         device_override: Option<&str>,
+         selection_revision: u64,
+@@ -322,7 +322,7 @@ impl RecoveringAudioInput {
+     }
+ 
+     /// Whether the currently open or last-resolved microphone uses Bluetooth.
+-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
++    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+     pub(crate) fn is_bluetooth(&self) -> bool {
+         let current = self
+             .input
+@@ -422,7 +422,7 @@ impl RecoveringAudioInput {
+     /// Transitions a failed cold `request_open()` into backed-off stream
+     /// recovery when policy still wants the microphone warm, preventing a
+     /// zero-delay reopen loop.
+-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
++    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+     pub(crate) fn back_off_open_failure(&mut self, error: &str) {
+         let now = Instant::now();
+         if self.retry_warning.as_deref() != Some(error) {
+@@ -530,11 +530,24 @@ impl RecoveringAudioInput {
+     }
+ 
+     /// Stops the open stream and drops it, so no stream of Hex's is left on
+-    /// the device.
++    /// the device. On Windows, tearing down a Bluetooth WASAPI capture stream
++    /// can block while the driver transitions HFP back to A2DP, so drop it on
++    /// a background thread to keep the dictation loop responsive.
+     fn retire_input(&mut self) {
+         self.delivery = StreamDelivery::Unobserved;
+         if let Some(previous) = self.input.take() {
+             previous.feed_hex_microphone(false);
++            #[cfg(target_os = "windows")]
++            if previous.transport == super::transport::Transport::Bluetooth {
++                if std::thread::Builder::new()
++                    .name("hex-bt-mic-retire".into())
++                    .spawn(move || drop(previous))
++                    .is_err()
++                {
++                    tracing::warn!("could not spawn Bluetooth microphone retire thread");
++                }
++                return;
++            }
+             drop(previous);
+         }
+     }
+diff --git a/src/audio/stream.rs b/src/audio/stream.rs
+index 213b0c1..8a4d023 100644
+--- a/src/audio/stream.rs
++++ b/src/audio/stream.rs
+@@ -64,7 +64,7 @@ pub struct AudioInput {
+     /// be opened again.
+     pub selection: Selection,
+     /// How this device connects (built in, Bluetooth, USB/other, virtual).
+-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
++    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+     pub(crate) transport: super::transport::Transport,
+     /// Which capture path was requested and opened (Labs › Voice isolation).
+     pub voice_path: VoicePath,
+diff --git a/src/audio/transport.rs b/src/audio/transport.rs
+index 944855f..1f00f22 100644
+--- a/src/audio/transport.rs
++++ b/src/audio/transport.rs
+@@ -45,10 +45,24 @@ pub(super) fn transport(_device: &Device) -> Transport {
+     Transport::Other
+ }
+ 
++/// Whether a Windows WASAPI endpoint name indicates a Bluetooth HFP/AG input
++/// when the driver reports `InterfaceType::Unknown` with a generic microphone
++/// form factor.
++#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
++fn looks_like_bluetooth_name(name: &str) -> bool {
++    let lower = name.to_ascii_lowercase();
++    lower.contains("hands-free")
++        || lower.contains("ag audio")
++        || lower.contains("bthhfenum")
++        || lower.contains("bthenum")
++        || lower.contains("bluetooth")
++        || name.contains("蓝牙")
++}
++
+ /// How WASAPI reports `device` connects, from its enumerator and form
+ /// factor. cpal names only `BTHENUM` Bluetooth; a hands-free headset
+ /// endpoint (`BTHHFENUM`) has no bus it knows, so a headset or handset of
+-/// unknown bus counts as Bluetooth too.
++/// unknown bus (or a known Bluetooth HFP/AG name) counts as Bluetooth too.
+ #[cfg(target_os = "windows")]
+ pub(super) fn transport(device: &Device) -> Transport {
+     use cpal::{DeviceType, InterfaceType};
+@@ -67,6 +81,7 @@ pub(super) fn transport(device: &Device) -> Transport {
+         {
+             Transport::Bluetooth
+         }
++        _ if looks_like_bluetooth_name(description.name()) => Transport::Bluetooth,
+         _ => Transport::Other,
+     }
+ }
+@@ -220,4 +235,14 @@ mod tests {
+         assert!(!is_continuity_capture(u32::from_be_bytes(*b"bltn")));
+         assert!(!is_continuity_capture(u32::from_be_bytes(*b"virt")));
+     }
++
++    #[test]
++    fn windows_bluetooth_name_fallback_matches_hfp_endpoints() {
++        assert!(looks_like_bluetooth_name("AirPods Pro Hands-Free AG Audio"));
++        assert!(looks_like_bluetooth_name("WH-1000XM5 Hands-Free"));
++        assert!(looks_like_bluetooth_name("Bluetooth Audio Input"));
++        assert!(looks_like_bluetooth_name("小米蓝牙耳机"));
++        assert!(!looks_like_bluetooth_name("Microphone Array (Realtek Audio)"));
++        assert!(!looks_like_bluetooth_name("Blue Yeti Stereo Microphone"));
++    }
+ }
+diff --git a/src/labs.rs b/src/labs.rs
+index 9c9e0d9..5e15a4d 100644
+--- a/src/labs.rs
++++ b/src/labs.rs
+@@ -952,10 +952,13 @@ mod tests {
+         assert_eq!(feature.title(), "Keep Bluetooth microphone warm");
+         assert_eq!(feature.group(), Group::Dictation);
+         assert_eq!(feature.audience(), Audience::Everyone);
+-        assert_eq!(feature.oses(), &[Os::Macos]);
++        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
+         assert_eq!(feature.added(), 20261203);
+         assert!(!feature.on(&AppSettings::default()));
+-        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
++        assert_eq!(
++            feature.on_this_os(),
++            cfg!(any(target_os = "macos", target_os = "windows"))
++        );
+         assert_eq!(Feature::from_name("keep-bluetooth-mic-warm"), Some(feature));
+         assert_eq!(
+             Feature::for_settings_key("labs.keep_bluetooth_mic_warm"),
+diff --git a/src/labs/feature.rs b/src/labs/feature.rs
+index 641ded0..bef3db1 100644
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -295,7 +295,7 @@ define_features! {
+     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
+     RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
+     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
+-    KeepBluetoothMicWarm => labs(keep_bluetooth_mic_warm), "keep-bluetooth-mic-warm", Dictation, Everyone, MACOS, 20261203;
++    KeepBluetoothMicWarm => labs(keep_bluetooth_mic_warm), "keep-bluetooth-mic-warm", Dictation, Everyone, MACOS_WINDOWS, 20261203;
+     DictationMic => labs(dictation_mic), "dictation-mic", Dictation, Everyone, MACOS, 20261210;
+     BackupMicrophone => labs(backup_microphone), "backup-microphone", Dictation, Everyone, MACOS, 20261210, extra: ["labs.backup_microphone_device"];
+     AirPodsDirectCapture => labs(airpods_direct_capture), "airpods-direct-capture", Dictation, Everyone, LINUX, 20261203;
+diff --git a/src/microphone_activity.rs b/src/microphone_activity.rs
+index 1d0e642..d326f93 100644
+--- a/src/microphone_activity.rs
++++ b/src/microphone_activity.rs
+@@ -58,8 +58,9 @@ pub use os::active_microphone_applications;
+ pub(crate) use os::application_running_output;
+ #[cfg(target_os = "windows")]
+ pub(crate) use os::{
+-    EndpointSessions, RunningProcess, active_endpoint_sessions, capturable_application,
+-    process_application, process_canonical_bundle_id, resolve_application_pid, running_processes,
++    EndpointSessions, RunningProcess, active_endpoint_sessions, any_other_process_running_output,
++    capturable_application, process_application, process_canonical_bundle_id,
++    resolve_application_pid, running_processes,
+ };
+ #[cfg(target_os = "linux")]
+ pub(crate) use os::{PlayingApplication, playing_applications};
+diff --git a/src/microphone_activity/windows.rs b/src/microphone_activity/windows.rs
+index 056c2f0..063c9b6 100644
+--- a/src/microphone_activity/windows.rs
++++ b/src/microphone_activity/windows.rs
+@@ -127,6 +127,39 @@ pub fn active_microphone_applications() -> Result<Vec<ActiveMicrophoneApplicatio
+     Ok(deduplicated(applications))
+ }
+ 
++/// Whether any process other than Hex currently has an active WASAPI render
++/// session (`AudioSessionStateActive`) on any output endpoint. Runs on a
++/// dedicated COM MTA thread with a bounded timeout so the dictation loop never
++/// touches COM or blocks on a stalled Windows Audio service.
++pub(crate) fn any_other_process_running_output() -> Option<bool> {
++    use std::sync::OnceLock;
++    use std::sync::mpsc::{self, SyncSender};
++    use std::time::Duration;
++
++    static PROBE: OnceLock<Option<SyncSender<SyncSender<Option<bool>>>>> = OnceLock::new();
++    let tx = PROBE
++        .get_or_init(|| {
++            let (tx, rx) = mpsc::sync_channel::<SyncSender<Option<bool>>>(1);
++            std::thread::Builder::new()
++                .name("hex-win-output-probe".into())
++                .spawn(move || {
++                    while let Ok(reply) = rx.recv() {
++                        let running = active_endpoint_sessions(eRender)
++                            .ok()
++                            .map(|endpoints| endpoints.iter().any(|ep| !ep.pids.is_empty()));
++                        let _ = reply.try_send(running);
++                    }
++                })
++                .ok()?;
++            Some(tx)
++        })
++        .as_ref()?;
++
++    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
++    tx.try_send(reply_tx).ok()?;
++    reply_rx.recv_timeout(Duration::from_millis(50)).ok().flatten()
++}
++
+ /// Whether any process of the app `canonical_bundle_id` (its helpers
+ /// included) has an active render session: a call keeps its output open,
+ /// muted or not, and a hung-up call closes it with the microphone (#835).
+diff --git a/src/windows.rs b/src/windows.rs
+index c810f18..301c791 100644
+--- a/src/windows.rs
++++ b/src/windows.rs
+@@ -1,5 +1,6 @@
+ pub(crate) mod app;
+ pub(crate) mod audio_control;
++pub(crate) mod bluetooth_notify;
+ pub(crate) mod context;
+ pub(crate) mod dictation;
+ pub(crate) mod full_screen;
+diff --git a/src/windows/bluetooth_notify.rs b/src/windows/bluetooth_notify.rs
+new file mode 100644
+index 0000000..838530e
+--- /dev/null
++++ b/src/windows/bluetooth_notify.rs
+@@ -0,0 +1,179 @@
++//! Windows system notification when Hex switches to a Bluetooth microphone.
++//!
++//! Uses a temporary hidden `HWND_MESSAGE` window and `Shell_NotifyIconW`
++//! (`NIF_INFO | NIIF_NOSOUND`) on a dedicated worker thread so the dictation
++//! loop never blocks and no sound effect races Bluetooth HFP transitions.
++
++use std::sync::mpsc::{self, SyncSender};
++use std::sync::{Mutex, OnceLock};
++use std::time::{Duration, Instant};
++
++use windows_sys::Win32::UI::Shell::{
++    NIF_INFO, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
++    Shell_NotifyIconW,
++};
++use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
++
++/// Suppress identical notifications for the same Bluetooth device within this
++/// window (e.g. rapid consecutive dictations or route flickers).
++const DEBOUNCE_WINDOW: Duration = Duration::from_secs(30);
++/// Keep the temporary tray icon alive briefly so Windows Explorer displays the
++/// toast/balloon, then delete it so no extra tray icon remains.
++const DISPLAY_LIFETIME: Duration = Duration::from_secs(6);
++const NOTIFY_ICON_ID: u32 = 0x4845_5842;
++
++/// Non-blocking: schedules a silent Windows notification informing the user
++/// that Hex is now using the Bluetooth microphone `device_name`.
++pub(crate) fn notify_bluetooth_microphone(device_name: &str) {
++    let trimmed = device_name.trim();
++    if trimmed.is_empty() {
++        return;
++    }
++    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
++    {
++        let mut guard = LAST.lock().unwrap_or_else(|error| error.into_inner());
++        let now = Instant::now();
++        if let Some((last_name, last_at)) = guard.as_ref()
++            && last_name == trimmed
++            && now.saturating_duration_since(*last_at) < DEBOUNCE_WINDOW
++        {
++            return;
++        }
++        *guard = Some((trimmed.to_owned(), now));
++    }
++
++    static WORKER: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
++    let Some(sender) = WORKER
++        .get_or_init(|| {
++            let (tx, rx) = mpsc::sync_channel::<String>(2);
++            std::thread::Builder::new()
++                .name("hex-bt-notify".into())
++                .spawn(move || run_worker(rx))
++                .ok()?;
++            Some(tx)
++        })
++        .as_ref()
++    else {
++        return;
++    };
++    let _ = sender.try_send(trimmed.to_owned());
++}
++
++fn run_worker(rx: mpsc::Receiver<String>) {
++    let class_name: [u16; 7] = [
++        b'S' as u16,
++        b'T' as u16,
++        b'A' as u16,
++        b'T' as u16,
++        b'I' as u16,
++        b'C' as u16,
++        0,
++    ];
++    // SAFETY: Built-in "STATIC" message-only window with null optional handles.
++    let hwnd = unsafe {
++        CreateWindowExW(
++            0,
++            class_name.as_ptr(),
++            std::ptr::null(),
++            0,
++            0,
++            0,
++            0,
++            0,
++            HWND_MESSAGE,
++            std::ptr::null_mut(),
++            std::ptr::null_mut(),
++            std::ptr::null(),
++        )
++    };
++    if hwnd.is_null() {
++        tracing::warn!("could not create message window for Bluetooth notification");
++        return;
++    }
++
++    let mut active_icon: Option<NOTIFYICONDATAW> = None;
++    loop {
++        let next = if active_icon.is_some() {
++            match rx.recv_timeout(DISPLAY_LIFETIME) {
++                Ok(name) => Some(name),
++                Err(mpsc::RecvTimeoutError::Timeout) => {
++                    if let Some(nid) = active_icon.take() {
++                        // SAFETY: `nid` was previously added with `NIM_ADD`.
++                        unsafe {
++                            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
++                        }
++                    }
++                    continue;
++                }
++                Err(mpsc::RecvTimeoutError::Disconnected) => None,
++            }
++        } else {
++            rx.recv().ok()
++        };
++
++        let Some(device_name) = next else {
++            break;
++        };
++
++        if let Some(nid) = active_icon.take() {
++            // SAFETY: `nid` was previously added with `NIM_ADD`.
++            unsafe {
++                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
++            }
++        }
++
++        // SAFETY: `NOTIFYICONDATAW` is a plain Win32 C struct; zeroed is valid.
++        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
++        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
++        nid.hWnd = hwnd;
++        nid.uID = NOTIFY_ICON_ID;
++        nid.uFlags = NIF_INFO | NIF_TIP;
++        nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
++        write_utf16_nul(&mut nid.szTip, "Hex 蓝牙麦克风");
++        write_utf16_nul(&mut nid.szInfoTitle, "已切换至蓝牙麦克风");
++        let body = format!(
++            "当前麦克风：{device_name}（已启用蓝牙防卡顿模式，空闲自动释放以保护音质）"
++        );
++        write_utf16_nul(&mut nid.szInfo, &body);
++
++        // SAFETY: `nid` is fully initialized with valid `cbSize` and NUL-terminated UTF-16 buffers.
++        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
++        if added != 0 {
++            active_icon = Some(nid);
++        } else {
++            tracing::debug!(device = %device_name, "Shell_NotifyIconW failed for Bluetooth notification");
++        }
++    }
++
++    if let Some(nid) = active_icon.take() {
++        // SAFETY: `nid` was previously added with `NIM_ADD`.
++        unsafe {
++            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
++        }
++    }
++    // SAFETY: `hwnd` was created by `CreateWindowExW` on this thread.
++    unsafe {
++        let _ = DestroyWindow(hwnd);
++    }
++}
++
++fn write_utf16_nul<const N: usize>(dst: &mut [u16; N], text: &str) {
++    dst.fill(0);
++    let max_units = N.saturating_sub(1);
++    for (slot, unit) in dst.iter_mut().take(max_units).zip(text.encode_utf16()) {
++        *slot = unit;
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn write_utf16_nul_truncates_safely_with_terminator() {
++        let mut buf = [1_u16; 6];
++        write_utf16_nul(&mut buf, "abcdefg");
++        assert_eq!(buf[5], 0);
++        assert_eq!(String::from_utf16_lossy(&buf[..5]), "abcde");
++    }
++}
+diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
+index 14a71c2..4f6da47 100644
+--- a/src/windows/dictation.rs
++++ b/src/windows/dictation.rs
+@@ -45,6 +45,73 @@ const STREAM_WAIT: Duration = Duration::from_millis(50);
+ /// event or a command ends it at once ([`wake`]); settings and Annotate's
+ /// controls are taken within it.
+ const IDLE_RELEASED_WAIT: Duration = Duration::from_millis(50);
++/// Quiet post-dictation burst window for a Windows Bluetooth microphone before
++/// releasing HFP back to stereo A2DP.
++const BLUETOOTH_BURST_WINDOW: Duration = Duration::from_secs(20);
++/// How often to check whether another app started audio playback while a
++/// Bluetooth microphone is lingering after dictation.
++const BLUETOOTH_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
++/// RMS level below which a newly opened Bluetooth HFP chunk still counts as
++/// profile-switch silence rather than live microphone audio.
++const BLUETOOTH_SILENCE_DBFS: f32 = -70.0;
++/// Maximum time to wait for a newly opened Bluetooth microphone to rise above
++/// profile-switch silence before promoting a pending capture anyway.
++const BLUETOOTH_SETTLE_CAP: Duration = Duration::from_millis(2_500);
++
++#[derive(Default)]
++struct WindowsBluetoothPolicy {
++    deadline: Option<Instant>,
++    last_output_check: Option<Instant>,
++}
++
++impl WindowsBluetoothPolicy {
++    fn clear(&mut self) {
++        self.deadline = None;
++        self.last_output_check = None;
++    }
++
++    fn may_close_when_idle(&mut self, now: Instant, window: Duration) -> bool {
++        if window.is_zero() {
++            self.clear();
++            return true;
++        }
++        let due_poll = self.deadline.is_none()
++            || self.last_output_check.is_none_or(|at| {
++                now.saturating_duration_since(at) >= BLUETOOTH_OUTPUT_POLL_INTERVAL
++            });
++        if due_poll {
++            self.last_output_check = Some(now);
++            if crate::microphone_activity::any_other_process_running_output() == Some(true) {
++                self.clear();
++                return true;
++            }
++        }
++        let deadline = (*self.deadline.get_or_insert(now + window)).min(now + window);
++        self.deadline = Some(deadline);
++        if now >= deadline {
++            self.clear();
++            return true;
++        }
++        false
++    }
++}
++
++fn bluetooth_idle_window(release_while_idle: bool, linger: &MicrophoneLinger) -> Duration {
++    if !release_while_idle {
++        return BLUETOOTH_BURST_WINDOW;
++    }
++    linger
++        .configured_window()
++        .map_or(Duration::ZERO, |window| window.min(BLUETOOTH_BURST_WINDOW))
++}
++
++fn rms_dbfs(samples: &[f32]) -> f32 {
++    if samples.is_empty() {
++        return f32::NEG_INFINITY;
++    }
++    let mean = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
++    10.0 * mean.max(f32::MIN_POSITIVE).log10()
++}
+ 
+ /// The running listener's thread, which [`wake`] unparks.
+ static LISTENER: Mutex<Option<thread::Thread>> = Mutex::new(None);
+@@ -295,39 +362,42 @@ pub fn run(
+     // Labs › Keep mic open after dictating: a finished capture's
+     // microphone stays open for its window before release.
+     let mut linger = MicrophoneLinger::default();
++    let mut bluetooth_policy = WindowsBluetoothPolicy::default();
++    let mut bt_settle_since: Option<Instant> = None;
+     let mut device = device;
+-    let mut input = create_input(
++    let (mut input, bt_idle_name) = create_input(
+         device.as_deref(),
+         fallback_to_default_device,
+         release_while_idle,
+     )?;
+     let mut events = EventLog::create(event_path)?;
+-    // The local API transcribes host audio on this engine's model. It is
+-    // shared before the microphone primes, which waits for a microphone that
+-    // may never come, so `/streams` runs without one.
++    // The local API transcribes host audio on this engine's model.
+     let mut engine = match transcriber {
+         Some(transcriber) => Arc::new(TranscriptionEngine::start(transcriber)?),
+         None => Arc::new(TranscriptionEngine::start_parked(selection.clone())?),
+     };
+     engine.share();
+-    // With the microphone released the real sample rate is unknown until the
+-    // first open; this placeholder capture is replaced on Reopened.
++    // With the microphone released or opening asynchronously, the real sample
++    // rate is unknown until the first open; this placeholder capture is
++    // replaced on Reopened / first chunk.
+     let mut capture = DictationCapture::new(if input.is_open() {
+         input.sample_rate()
+     } else {
+         16_000
+     });
+-    let mut captured_through = if release_while_idle {
+-        CaptureInstant::ZERO
+-    } else {
+-        prime_microphone(&mut input, &mut capture, shutdown)?
+-    };
+-    let mut audio_ready = !release_while_idle;
++    let mut captured_through = CaptureInstant::ZERO;
++    let mut audio_ready = false;
+     let mut device_label = if input.is_open() {
+         input.device_name().to_string()
++    } else if let Some(name) = bt_idle_name {
++        name
+     } else {
+         device.clone().unwrap_or_else(|| "System default".into())
+     };
++    if input.is_bluetooth() {
++        crate::windows::bluetooth_notify::notify_bluetooth_microphone(&device_label);
++    }
++    let mut last_route_generation = crate::audio::input_route_generation();
+     let mut phase = CapturePhase::default();
+     let mut recording_ocr: Option<crate::dictation::ocr_capture::OcrCapture> = None;
+     if shutdown.load(Ordering::Relaxed) {
+@@ -406,18 +476,37 @@ pub fn run(
+     // its event sites share, so a press handled in the same pass still sees a
+     // closed microphone at once when the lab is off.
+     macro_rules! release_microphone {
+-        () => {
+-            if release_while_idle
+-                && input.is_active()
+-                && linger.may_close(
+-                    Instant::now(),
+-                    phase.is_active() || service.is_active() || timeline.wants_audio(),
+-                )
+-            {
+-                input.close();
+-                audio_ready = false;
++        () => {{
++            let busy = phase.is_active() || service.is_active() || timeline.wants_audio();
++            let closes_for_bluetooth =
++                input.is_bluetooth() && !crate::labs::keep_bluetooth_mic_warm();
++            if closes_for_bluetooth {
++                if busy {
++                    linger.may_close(Instant::now(), true);
++                    bluetooth_policy.clear();
++                } else if input.is_active() {
++                    let now = Instant::now();
++                    let window = bluetooth_idle_window(release_while_idle, &linger);
++                    if !input.is_open() || bluetooth_policy.may_close_when_idle(now, window) {
++                        linger.clear();
++                        bluetooth_policy.clear();
++                        input.close();
++                        audio_ready = false;
++                        bt_settle_since = None;
++                    }
++                }
++            } else {
++                bluetooth_policy.clear();
++                if release_while_idle
++                    && input.is_active()
++                    && linger.may_close(Instant::now(), busy)
++                {
++                    input.close();
++                    audio_ready = false;
++                    bt_settle_since = None;
++                }
+             }
+-        };
++        }};
+     }
+ 
+     // The window in front when the loop last looked: switching windows ends
+@@ -464,27 +553,34 @@ pub fn run(
+                 || next_config.release_microphone_while_idle != release_while_idle
+             {
+                 drop(input);
++                bluetooth_policy.clear();
++                bt_settle_since = None;
+                 device = next_config.device;
+                 release_while_idle = next_config.release_microphone_while_idle;
+-                input = create_input(
++                let (next_input, bt_idle_name) = create_input(
+                     device.as_deref(),
+                     fallback_to_default_device,
+                     release_while_idle,
+                 )?;
++                input = next_input;
+                 capture = DictationCapture::new(if input.is_open() {
+                     input.sample_rate()
+                 } else {
+                     16_000
+                 });
+-                if !release_while_idle {
+-                    captured_through = prime_microphone(&mut input, &mut capture, shutdown)?;
+-                }
+-                audio_ready = !release_while_idle;
++                captured_through = CaptureInstant::ZERO;
++                audio_ready = false;
+                 device_label = if input.is_open() {
+                     input.device_name().to_string()
++                } else if let Some(name) = bt_idle_name {
++                    name
+                 } else {
+                     device.clone().unwrap_or_else(|| "System default".into())
+                 };
++                if input.is_bluetooth() {
++                    crate::windows::bluetooth_notify::notify_bluetooth_microphone(&device_label);
++                }
++                last_route_generation = crate::audio::input_route_generation();
+                 emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
+             }
+             if !crate::transcription::engine::netease::enabled() {
+@@ -772,8 +868,13 @@ pub fn run(
+                             input.retry_now();
+                         }
+                         phase.begin_pending(flavour, !deliberate, return_to);
++                        if input.is_bluetooth() {
++                            bt_settle_since = Some(Instant::now());
++                        } else {
++                            bt_settle_since = None;
++                            crate::feedback::prepare();
++                        }
+                         input.request_open();
+-                        crate::feedback::prepare();
+                     }
+                     if let Some(indicator) = &indicator {
+                         indicator.send(crate::rune_hud::HudEvent::Started);
+@@ -788,6 +889,7 @@ pub fn run(
+                     // Released before the opening microphone produced audio:
+                     // nothing was captured, so treat it as a discard.
+                     phase.take_pending();
++                    bt_settle_since = None;
+                     recording_ocr = None;
+                     audio_suppressor.restore();
+                     release_microphone!();
+@@ -991,6 +1093,31 @@ pub fn run(
+         ));
+         let idle =
+             phase.is_idle() && !service.is_active() && pending == 0 && !timeline.wants_audio();
++        if idle {
++            let route_generation = crate::audio::input_route_generation();
++            if route_generation != last_route_generation {
++                last_route_generation = route_generation;
++                if !input.is_active() {
++                    let (override_name, selected_name) = if fallback_to_default_device {
++                        (None, device.as_deref())
++                    } else {
++                        (device.as_deref(), None)
++                    };
++                    if let Some(bt_name) =
++                        crate::audio::bluetooth_idle_device(override_name, selected_name)
++                    {
++                        device_label = bt_name.clone();
++                        crate::windows::bluetooth_notify::notify_bluetooth_microphone(&bt_name);
++                        emit_current_state(
++                            &mut events,
++                            phase.is_recording(),
++                            pending,
++                            &device_label,
++                        )?;
++                    }
++                }
++            }
++        }
+         // A released microphone delivers nothing: wait for the next shortcut
+         // event, which is taken at once, instead of sleeping 5 ms at a time.
+         if idle && !input.is_active() {
+@@ -1031,6 +1158,19 @@ pub fn run(
+                     device_label = input.device_name().to_string();
+                 }
+                 capture.ingest_with_pending(&samples, captured_through, None);
++                // A Bluetooth headset switching into HFP delivers near-digital
++                // silence before its microphone carries sound; wait for real
++                // audio above `-70 dBFS` (bounded by `BLUETOOTH_SETTLE_CAP`)
++                // before promoting a pending capture and playing the start tone.
++                if phase.is_pending()
++                    && input.is_bluetooth()
++                    && let Some(since) = bt_settle_since
++                    && since.elapsed() < BLUETOOTH_SETTLE_CAP
++                    && rms_dbfs(&samples) < BLUETOOTH_SILENCE_DBFS
++                {
++                    continue;
++                }
++                bt_settle_since = None;
+                 // A press that could not start when it was taken begins at
+                 // the first chunk that can capture, whether the stream just
+                 // opened or is one the press distrusted (a stalled stream the
+@@ -1237,15 +1377,25 @@ pub fn run(
+                 capture = DictationCapture::new(input.sample_rate());
+                 audio_ready = false;
+                 device_label = input.device_name().to_string();
++                if input.is_bluetooth() {
++                    bt_settle_since = Some(Instant::now());
++                    crate::windows::bluetooth_notify::notify_bluetooth_microphone(&device_label);
++                } else {
++                    bt_settle_since = None;
++                }
+                 // A press waiting for the reopen is still dictating.
+                 emit_current_state(&mut events, phase.is_dictating(), pending, &device_label)?;
+             }
+             RecoveringAudioInputEvent::OpenFailed(error) => {
+-                if !release_while_idle {
+-                    return Err(eyre!("could not reopen microphone: {error}"));
++                bt_settle_since = None;
++                let stay_released = release_while_idle
++                    || (input.is_bluetooth() && !crate::labs::keep_bluetooth_mic_warm());
++                if !stay_released {
++                    input.back_off_open_failure(&error);
+                 }
+-                // On-demand open failed (device busy or unplugged): report
+-                // and stay released rather than killing the listener.
++                // On-demand or recoverable open failed (device busy, unplugged,
++                // or Bluetooth HFP transition): report and recover rather than
++                // killing the listener.
+                 if phase.take_pending() {
+                     hotkey.command_capture(None);
+                 }
+@@ -1293,47 +1443,35 @@ pub fn run(
+     Ok(())
+ }
+ 
+-fn prime_microphone(
+-    input: &mut RecoveringAudioInput,
+-    capture: &mut DictationCapture,
+-    shutdown: &AtomicBool,
+-) -> Result<CaptureInstant> {
+-    while !shutdown.load(Ordering::Relaxed) {
+-        match input.recv_timeout(Duration::from_millis(100), true) {
+-            RecoveringAudioInputEvent::Chunk {
+-                samples,
+-                captured_through,
+-            } => {
+-                capture.ingest_with_pending(&samples, captured_through, None);
+-                return Ok(captured_through);
+-            }
+-            RecoveringAudioInputEvent::Timeout | RecoveringAudioInputEvent::Interrupted => {}
+-            RecoveringAudioInputEvent::Reopened => {
+-                *capture = DictationCapture::new(input.sample_rate());
+-            }
+-            RecoveringAudioInputEvent::OpenFailed(error) => {
+-                return Err(eyre!("could not reopen microphone: {error}"));
+-            }
+-        }
+-    }
+-    Ok(CaptureInstant::ZERO)
+-}
+-
+ fn create_input(
+     device: Option<&str>,
+     fallback_to_default_device: bool,
+     release_while_idle: bool,
+-) -> Result<RecoveringAudioInput> {
+-    let build = if release_while_idle {
+-        RecoveringAudioInput::closed
++) -> Result<(RecoveringAudioInput, Option<String>)> {
++    let (exact_name, selected_device) = if fallback_to_default_device {
++        (None, device)
+     } else {
+-        RecoveringAudioInput::open
++        (device.map(resolve_device_name).transpose()?, None)
+     };
+-    if fallback_to_default_device {
+-        return Ok(build(None, 0, device));
++    if release_while_idle {
++        return Ok((
++            RecoveringAudioInput::closed(exact_name.as_deref(), 0, selected_device),
++            None,
++        ));
++    }
++    if !crate::labs::keep_bluetooth_mic_warm()
++        && let Some(bt_name) =
++            crate::audio::bluetooth_idle_device(exact_name.as_deref(), selected_device)
++    {
++        return Ok((
++            RecoveringAudioInput::closed_for_bluetooth(exact_name.as_deref(), 0, selected_device),
++            Some(bt_name),
++        ));
+     }
+-    let exact_name = device.map(resolve_device_name).transpose()?;
+-    Ok(build(exact_name.as_deref(), 0, None))
++    Ok((
++        RecoveringAudioInput::open(exact_name.as_deref(), 0, selected_device),
++        None,
++    ))
+ }
+ 
+ fn resolve_device_name(query: &str) -> Result<String> {

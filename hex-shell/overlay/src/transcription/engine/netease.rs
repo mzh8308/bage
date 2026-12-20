@@ -125,7 +125,8 @@ pub(crate) fn ui_enabled() -> bool {
 mod service {
     use std::collections::VecDeque;
     use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, Once, OnceLock};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use bageshuo_rs::api::client::{
@@ -178,14 +179,17 @@ mod service {
         },
         Whole {
             clip: Vec<f32>,
+            cancelled: Arc<AtomicBool>,
             reply: mpsc::Sender<Outcome<Heard>>,
         },
-        /// 热词列表 / 增删改（`/api/v1/hot-words`），结果是最新列表。
+    }
+
+    /// 无状态 HTTP 请求（热词 / 目标语言列表），独立并发执行，不与实时语音流排队阻塞。
+    enum HttpJob {
         HotWords {
             action: super::HotAction,
             reply: mpsc::Sender<Outcome<Vec<super::HotWord>>>,
         },
-        /// 翻译目标语言列表（`/api/v1/translation/target-languages`）。
         TargetLanguages {
             reply: mpsc::Sender<Outcome<Vec<super::TargetLanguage>>>,
         },
@@ -193,13 +197,28 @@ mod service {
 
     /// 供下一次 `utterance.start` 消费的模式（由 `Ctrl+Alt+T` / `Ctrl+Alt+A` 预先装填）。
     static NEXT_MODE: Mutex<Option<super::Mode>> = Mutex::new(None);
+    /// 实时流失败后回退整段补传时保留的当次模式，避免翻译/问答静默退化为润色。
+    static FALLBACK_MODE: Mutex<Option<super::Mode>> = Mutex::new(None);
 
     pub(crate) fn arm_mode(mode: super::Mode) {
+        *FALLBACK_MODE.lock().unwrap_or_else(|error| error.into_inner()) = None;
         *NEXT_MODE.lock().unwrap_or_else(|error| error.into_inner()) = Some(mode);
     }
 
     pub(crate) fn clear_mode() {
+        *FALLBACK_MODE.lock().unwrap_or_else(|error| error.into_inner()) = None;
         *NEXT_MODE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
+    fn take_whole_mode() -> super::Mode {
+        if let Some(mode) = FALLBACK_MODE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            return mode;
+        }
+        take_mode()
     }
 
     fn take_mode() -> super::Mode {
@@ -232,18 +251,46 @@ mod service {
             .unwrap_or_else(|| "en".to_string())
     }
 
-    /// 把默认翻译目标语言写回网易共享配置 `bageshuo-settings-v2.json`。
+    /// Hex 独立的网易配置目录（与官方客户端完全隔离；首次缺失时仅只读迁移一次，永不回写官方文件）。
+    fn hex_store() -> Result<SettingsStore, String> {
+        let dir = crate::app_paths::support_dir()
+            .map_err(|error| error.to_string())?
+            .join("netease");
+        let store = SettingsStore::with_dir(dir);
+        static MIGRATED: Once = Once::new();
+        MIGRATED.call_once(|| {
+            if store.settings_path().exists() {
+                return;
+            }
+            if let Ok(official) = SettingsStore::with_default_dir()
+                && official.settings_path().exists()
+            {
+                let raw = official.load_raw_json();
+                if raw.as_object().is_some_and(|map| !map.is_empty()) {
+                    let _ = store.save_raw_json(&raw);
+                }
+            }
+        });
+        Ok(store)
+    }
+
+    /// 把默认翻译目标语言写回 Hex 独立的网易配置（局部 JSON 写入，绝不覆写整份文件）。
     pub(crate) fn set_target_language(code: &str) {
         let code = code.trim();
         if code.is_empty() {
             return;
         }
-        let Ok(store) = SettingsStore::with_default_dir() else {
+        let Ok(store) = hex_store() else {
             return;
         };
-        let mut settings = store.load().unwrap_or_default();
-        settings.settings.target_language = code.to_string();
-        if let Err(error) = store.save(&settings) {
+        let mut root = store.load_raw_json();
+        if root.get("settings").and_then(|value| value.as_object()).is_none() {
+            root["settings"] = serde_json::json!({});
+        }
+        if let Some(settings) = root.get_mut("settings").and_then(|value| value.as_object_mut()) {
+            settings.insert("targetLanguage".to_string(), serde_json::Value::String(code.to_string()));
+        }
+        if let Err(error) = store.save_raw_json(&root) {
             tracing::warn!(%error, "could not save NetEase target language");
         }
     }
@@ -355,7 +402,7 @@ mod service {
     }
 
     fn write_setting_bool(key: &str, value: bool) {
-        let Ok(store) = SettingsStore::with_default_dir() else {
+        let Ok(store) = hex_store() else {
             return;
         };
         let mut root = store.load_raw_json();
@@ -455,7 +502,7 @@ mod service {
     /// 本机已有的叭哥说配置原样读出来（与原版、GPUI 版共用
     /// `%APPDATA%\com.bageshuo`）；读不到当空配置。
     fn saved_settings() -> serde_json::Value {
-        SettingsStore::with_default_dir()
+        hex_store()
             .map(|store| store.load_raw_json())
             .unwrap_or_else(|_| serde_json::json!({}))
     }
@@ -513,13 +560,10 @@ mod service {
         if login_window::login_open() {
             return Login::AlreadyOpen;
         }
-        let Ok(store) = SettingsStore::with_default_dir() else {
+        let Ok(store) = hex_store() else {
             return Login::Unavailable("找不到配置目录".into());
         };
-        let device_id = store
-            .load()
-            .map(|settings| settings.device_id)
-            .unwrap_or_default();
+        let device_id = text_at(&store.load_raw_json(), &["deviceId"]).unwrap_or_default();
         match login_window::start_login(store, device_id) {
             Ok(()) => Login::Opened,
             Err(error) => Login::Unavailable(error),
@@ -579,7 +623,7 @@ mod service {
     /// 切换账号：清掉本地登录态和登录窗口的 WebView2 数据，再打开登录窗口。
     /// 不清理的话 WebView2 会带着旧账号的 Cookie 自动登录回去。
     pub(crate) fn switch_account() -> Result<(), String> {
-        let store = SettingsStore::with_default_dir().map_err(|error| error.to_string())?;
+        let store = hex_store()?;
         bageshuo_rs::auth::LoginState::clear(&store).map_err(|error| error.to_string())?;
         login_window::clear_login_data(&store);
         *LAST_LOGIN.lock().unwrap_or_else(|error| error.into_inner()) = None;
@@ -599,12 +643,17 @@ mod service {
             .map_or(0, |passed| passed.as_millis() as i64)
     }
 
-    /// 服务线程的入口：一条常驻的 current_thread 运行时，按顺序处理每次请求。
-    fn jobs() -> &'static UnboundedSender<Job> {
-        static JOBS: OnceLock<UnboundedSender<Job>> = OnceLock::new();
-        JOBS.get_or_init(|| {
-            let (sender, receiver) = unbounded_channel::<Job>();
-            // 线程没起来时 `receiver` 随之丢弃，发送端会得到错误。
+    struct Channels {
+        speech: UnboundedSender<Job>,
+        http: UnboundedSender<HttpJob>,
+    }
+
+    fn channels() -> &'static Channels {
+        static CHANNELS: OnceLock<Channels> = OnceLock::new();
+        CHANNELS.get_or_init(|| {
+            let (speech, speech_rx) = unbounded_channel::<Job>();
+            let (http, http_rx) = unbounded_channel::<HttpJob>();
+            // 线程没起来时 receiver 随之丢弃，发送端会得到错误。
             let _ = std::thread::Builder::new()
                 .name("netease-engine".into())
                 .spawn(move || {
@@ -614,10 +663,45 @@ mod service {
                     else {
                         return;
                     };
-                    runtime.block_on(serve(receiver));
+                    runtime.block_on(async move {
+                        tokio::spawn(serve_http(http_rx));
+                        serve(speech_rx).await;
+                    });
                 });
-            sender
+            Channels { speech, http }
         })
+    }
+
+    fn jobs() -> &'static UnboundedSender<Job> {
+        &channels().speech
+    }
+
+    fn http_jobs() -> &'static UnboundedSender<HttpJob> {
+        &channels().http
+    }
+
+    async fn serve_http(mut receiver: UnboundedReceiver<HttpJob>) {
+        while let Some(job) = receiver.recv().await {
+            tokio::spawn(async move {
+                let credentials = credentials();
+                match job {
+                    HttpJob::HotWords { action, reply } => {
+                        let outcome = match credentials {
+                            Ok(credentials) => run_hot_words(&credentials, action).await,
+                            Err(error) => Err(error),
+                        };
+                        let _ = reply.send(outcome);
+                    }
+                    HttpJob::TargetLanguages { reply } => {
+                        let outcome = match credentials {
+                            Ok(credentials) => run_target_languages(&credentials).await,
+                            Err(error) => Err(error),
+                        };
+                        let _ = reply.send(outcome);
+                    }
+                }
+            });
+        }
     }
 
     async fn serve(mut receiver: UnboundedReceiver<Job>) {
@@ -627,9 +711,11 @@ mod service {
             let credentials = credentials();
             match job {
                 Job::Stream { audio, shared, reply } => {
+                    let mode = take_mode();
                     let outcome = match credentials {
                         Ok(credentials) => {
-                            let outcome = live(audio, &shared, &mut warm, &credentials).await;
+                            let outcome =
+                                live(audio, &shared, &mut warm, &credentials, &mode).await;
                             if let Err(error) = &outcome {
                                 shared.fail(error);
                             }
@@ -637,25 +723,21 @@ mod service {
                         }
                         Err(error) => Err(error),
                     };
+                    if outcome.is_ok() {
+                        *FALLBACK_MODE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+                    } else {
+                        *FALLBACK_MODE.lock().unwrap_or_else(|error| error.into_inner()) =
+                            Some(mode);
+                    }
                     let _ = reply.send(outcome);
                 }
-                Job::Whole { clip, reply } => {
+                Job::Whole {
+                    clip,
+                    cancelled,
+                    reply,
+                } => {
                     let outcome = match credentials {
-                        Ok(credentials) => whole(clip, &credentials).await,
-                        Err(error) => Err(error),
-                    };
-                    let _ = reply.send(outcome);
-                }
-                Job::HotWords { action, reply } => {
-                    let outcome = match credentials {
-                        Ok(credentials) => run_hot_words(&credentials, action).await,
-                        Err(error) => Err(error),
-                    };
-                    let _ = reply.send(outcome);
-                }
-                Job::TargetLanguages { reply } => {
-                    let outcome = match credentials {
-                        Ok(credentials) => run_target_languages(&credentials).await,
+                        Ok(credentials) => whole(clip, &credentials, &cancelled).await,
                         Err(error) => Err(error),
                     };
                     let _ = reply.send(outcome);
@@ -986,17 +1068,17 @@ mod service {
         shared: &Shared,
         warm: &mut Option<RealtimeSession>,
         credentials: &Credentials,
+        mode: &super::Mode,
     ) -> Outcome<String> {
         let mut buffered: Vec<Vec<f32>> = Vec::new();
         let mut finished = false;
-        let mode = take_mode();
-        let (mut session, reused) = begin(credentials, warm, &mode).await?;
+        let (mut session, reused) = begin(credentials, warm, mode).await?;
         let mut ready = await_ready(&mut session, &mut audio, &mut buffered, &mut finished).await;
         if matches!(ready, Ok(Ready::No(_))) && reused {
             // 复用的连接在 ready 之前被服务端收掉（空闲超时、上一句还没收尾）：
             // 换一条新连接，攒下的音频照发，保持本次模式不变。
             session.close().await;
-            let (fresh, _) = begin(credentials, warm, &mode).await?;
+            let (fresh, _) = begin(credentials, warm, mode).await?;
             session = fresh;
             ready = await_ready(&mut session, &mut audio, &mut buffered, &mut finished).await;
         }
@@ -1240,10 +1322,14 @@ mod service {
     ///
     /// 票据限制音频领先实时的量，所以每句都是掐着实时发的：一段 20 秒的录音
     /// 要传十几秒。更长的录音切段，每段各开一句。
-    async fn whole(clip: Vec<f32>, credentials: &Credentials) -> Outcome<Heard> {
+    async fn whole(
+        clip: Vec<f32>,
+        credentials: &Credentials,
+        cancelled: &AtomicBool,
+    ) -> Outcome<Heard> {
         let mut warm: Option<RealtimeSession> = None;
         let mut texts: Vec<String> = Vec::new();
-        let mode = take_mode();
+        let mode = take_whole_mode();
         let clip = if whisper_mode() {
             let mut clip = clip;
             super::QuietPickup::default().process(&mut clip);
@@ -1252,6 +1338,12 @@ mod service {
             clip
         };
         for piece in pieces(&clip) {
+            if cancelled.load(Ordering::Acquire) {
+                if let Some(session) = warm.take() {
+                    session.close().await;
+                }
+                return Err("transcription was abandoned".into());
+            }
             let text = upload(piece, credentials, &mut warm, &mode).await?;
             if !text.trim().is_empty() {
                 texts.push(text.trim().to_string());
@@ -1342,9 +1434,11 @@ mod service {
             return Ok(Heard::from(String::new()));
         }
         let (reply, replies) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
         jobs()
             .send(Job::Whole {
                 clip: clip.to_vec(),
+                cancelled: cancelled.clone(),
                 reply,
             })
             .map_err(|_| "语音服务没有启动".to_string())?;
@@ -1356,12 +1450,14 @@ mod service {
             + Duration::from_millis(clip_ms);
         loop {
             if canceled() {
+                cancelled.store(true, Ordering::Release);
                 return Err("transcription was abandoned".into());
             }
             match replies.recv_timeout(Duration::from_millis(100)) {
                 Ok(outcome) => return outcome,
                 Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
                 Err(RecvTimeoutError::Timeout) => {
+                    cancelled.store(true, Ordering::Release);
                     return Err("语音服务没有及时返回结果，请重试".into());
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -1374,8 +1470,8 @@ mod service {
     /// 在调用线程上阻塞地做一次热词操作（UI 在工作线程里调它）。
     pub(crate) fn hot_words(action: super::HotAction) -> Outcome<Vec<super::HotWord>> {
         let (reply, replies) = mpsc::channel();
-        jobs()
-            .send(Job::HotWords { action, reply })
+        http_jobs()
+            .send(HttpJob::HotWords { action, reply })
             .map_err(|_| "语音服务没有启动".to_string())?;
         match replies.recv_timeout(Duration::from_secs(20)) {
             Ok(outcome) => outcome,
@@ -1387,8 +1483,8 @@ mod service {
     /// 在调用线程上阻塞地拉取翻译目标语言列表（UI 在工作线程里调它）。
     pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {
         let (reply, replies) = mpsc::channel();
-        jobs()
-            .send(Job::TargetLanguages { reply })
+        http_jobs()
+            .send(HttpJob::TargetLanguages { reply })
             .map_err(|_| "语音服务没有启动".to_string())?;
         match replies.recv_timeout(Duration::from_secs(20)) {
             Ok(outcome) => outcome,

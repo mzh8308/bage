@@ -12,8 +12,8 @@
 仓库里**不保存 Hex 源码**：每次 CI 按固定上游 commit 拉取，叠加 `hex-shell/overlay/` 与
 `hex-shell/patches/*.patch` 后编译。上游升级 = 改一个 commit 号 + 验补丁。
 
-> 安全声明：仓库不含任何密钥、Token、账号凭据。网易登录态只存在本机
-> `%APPDATA%\com.bageshuo\bageshuo-settings-v2.json` 的 `login.cookies` 里，不入仓库、不落日志。
+> 安全声明：仓库不含任何用户个人 Token、Cookie 或账号凭据（仅内置官方客户端公开协议签名参数，支持通过环境变量覆盖）。网易登录态只存在本机
+> Hex 独立配置目录 `%APPDATA%\hex\netease\bageshuo-settings-v2.json` 的 `login.cookies` 里（首次缺失时仅只读迁移旧官方配置一次，永不回写官方目录），不入仓库、不落日志。
 > 实时语音签名凭据与官方客户端一致内置于 `bageshuo-rs`，可用环境变量 `BAGESHUO_SECRET` /
 > `BAGESHUO_KEY_ID` 覆盖。
 

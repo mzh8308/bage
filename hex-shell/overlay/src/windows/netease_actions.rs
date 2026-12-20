@@ -7,7 +7,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -110,8 +110,12 @@ fn capture_selected_text() -> Option<String> {
         return None;
     }
 
-    thread::sleep(Duration::from_millis(120));
-    let after_seq = unsafe { GetClipboardSequenceNumber() };
+    let deadline = Instant::now() + Duration::from_millis(360);
+    let mut after_seq = unsafe { GetClipboardSequenceNumber() };
+    while after_seq == before_seq && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(15));
+        after_seq = unsafe { GetClipboardSequenceNumber() };
+    }
     let selected = if after_seq != before_seq {
         arboard::Clipboard::new()
             .ok()

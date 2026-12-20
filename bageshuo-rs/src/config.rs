@@ -54,6 +54,7 @@ pub struct Settings {
     pub smart_polish: bool,
     pub remove_trailing_period: bool,
     pub keep_history: bool,
+    #[serde(default = "default_history_retention_days", deserialize_with = "deserialize_history_retention_days")]
     pub history_retention_days: i64,
     pub show_dictation_result: bool,
     pub show_translation_result: bool,
@@ -75,6 +76,17 @@ pub struct Settings {
     /// `settings` 内未建模的键原样保留。
     #[serde(flatten)]
     pub extra: ExtraFields,
+}
+
+fn default_history_retention_days() -> i64 {
+    30
+}
+
+fn deserialize_history_retention_days<'de, D>(deserializer: D) -> std::result::Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(<Option<i64> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_else(default_history_retention_days))
 }
 
 impl Default for Settings {

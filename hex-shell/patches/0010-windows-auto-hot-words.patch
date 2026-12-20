@@ -560,7 +560,7 @@ index 0000000..0dbaac3
 +
 +fn is_ime_composing(elem: &IUIAutomationElement) -> bool {
 +    // SAFETY: queries TextEditPattern when the focused control supports it.
-+    let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_TextEditPatternId) } else {
++    let Ok(pat) = (unsafe { elem.GetCurrentPattern(UIA_TextEditPatternId) }) else {
 +        return false;
 +    };
 +    let Ok(edit_pat) = pat.cast::<IUIAutomationTextEditPattern>() else {

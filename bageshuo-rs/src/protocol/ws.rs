@@ -270,6 +270,14 @@ pub fn split_audio_frames(pcm: &[u8]) -> Vec<&[u8]> {
     pcm.chunks(AUDIO_FRAME_BYTES).collect()
 }
 
+/// 服务端推送的单条热词建议（`hot-word.suggestions`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct HotWordSuggestion {
+    pub word: String,
+    pub confidence: f64,
+    pub reason_code: String,
+}
+
 /// 下行事件（Observed：`type` + `payload`）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerEvent {
@@ -305,6 +313,13 @@ pub enum ServerEvent {
     },
     /// `audio.stored`
     AudioStored { payload: Value },
+    /// `hot-word.suggestions`：服务端根据用户改字纠错推回的候选热词。
+    HotWordSuggestions {
+        event_id: String,
+        correction_id: String,
+        generation_id: String,
+        suggestions: Vec<HotWordSuggestion>,
+    },
     /// `error`
     Error {
         code: String,
@@ -336,6 +351,7 @@ impl ServerEvent {
             Self::GenerationCompleted { .. } => "generation.completed",
             Self::GenerationFailed { .. } => "generation.failed",
             Self::AudioStored { .. } => "audio.stored",
+            Self::HotWordSuggestions { .. } => "hot-word.suggestions",
             Self::Error { .. } => "error",
             Self::Unknown { kind } => kind,
         }
@@ -421,6 +437,54 @@ pub fn decode_server_frame(text: &str) -> Result<ServerEvent> {
             payload,
         }),
         "audio.stored" => Ok(ServerEvent::AudioStored { payload }),
+        "hot-word.suggestions" => {
+            let event_id = frame
+                .get("eventId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            let correction_id = require_str(&payload, "correctionId").unwrap_or_default();
+            let generation_id = require_str(&payload, "generationId").unwrap_or_default();
+            let suggestions = payload
+                .get("suggestions")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let word = item.get("word").and_then(Value::as_str)?.trim();
+                            if word.is_empty() || word.chars().count() > 100 {
+                                return None;
+                            }
+                            let confidence = item
+                                .get("confidence")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(1.0);
+                            if !(0.0..=1.0).contains(&confidence) {
+                                return None;
+                            }
+                            let reason_code = item
+                                .get("reasonCode")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .unwrap_or_default()
+                                .to_string();
+                            Some(HotWordSuggestion {
+                                word: word.to_string(),
+                                confidence,
+                                reason_code,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Ok(ServerEvent::HotWordSuggestions {
+                event_id,
+                correction_id,
+                generation_id,
+                suggestions,
+            })
+        }
         "error" => Ok(ServerEvent::Error {
             code: require_str(&payload, "code").unwrap_or_default(),
             message: require_str(&payload, "message").unwrap_or_default(),
@@ -669,5 +733,26 @@ mod tests {
             decode_server_frame(r#"{"type":"utterance.ready","payload":{}}"#).expect("ready");
         assert!(!ready.is_terminal());
         assert_eq!(ready.kind(), "utterance.ready");
+    }
+
+    #[test]
+    fn decode_hot_word_suggestions_event() {
+        let raw = r#"{"v":1,"type":"hot-word.suggestions","eventId":"ev1","sessionId":"s1","payload":{"correctionId":"c1","generationId":"g1","suggestions":[{"word":"叭哥说","confidence":0.92,"reasonCode":"USER_EDIT"},{"word":"","confidence":0.5,"reasonCode":"EMPTY"}]}}"#;
+        let ev = decode_server_frame(raw).unwrap();
+        match ev {
+            ServerEvent::HotWordSuggestions {
+                event_id,
+                correction_id,
+                generation_id,
+                suggestions,
+            } => {
+                assert_eq!(event_id, "ev1");
+                assert_eq!(correction_id, "c1");
+                assert_eq!(generation_id, "g1");
+                assert_eq!(suggestions.len(), 1);
+                assert_eq!(suggestions[0].word, "叭哥说");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }

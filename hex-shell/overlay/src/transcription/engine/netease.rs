@@ -102,6 +102,14 @@ pub(crate) struct HotWord {
 
 /// 一次热词操作：读列表，或先增/改/删再读回最新列表。
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// 最近一次云端润色/翻译的元信息，供实验性「改字自动学习热词」上报纠错使用。
+#[derive(Debug, Clone)]
+pub(crate) struct GenerationMeta {
+    pub(crate) generation_id: String,
+    pub(crate) operation: String,
+    pub(crate) original_text: String,
+}
+
 pub(crate) enum HotAction {
     List,
     Add(String),
@@ -193,7 +201,19 @@ mod service {
         TargetLanguages {
             reply: mpsc::Sender<Outcome<Vec<super::TargetLanguage>>>,
         },
+        SubmitCorrection {
+            generation_id: String,
+            operation_type: String,
+            original_text: String,
+            edited_text: String,
+        },
+        AutoAddHotWords {
+            words: Vec<String>,
+        },
     }
+
+    /// 最近一次完成生成的元信息，供粘贴后观察改字时取走。
+    static LAST_GENERATION: Mutex<Option<super::GenerationMeta>> = Mutex::new(None);
 
     /// 供下一次 `utterance.start` 消费的模式（由 `Ctrl+Alt+T` / `Ctrl+Alt+A` 预先装填）。
     static NEXT_MODE: Mutex<Option<super::Mode>> = Mutex::new(None);
@@ -699,6 +719,28 @@ mod service {
                         };
                         let _ = reply.send(outcome);
                     }
+                    HttpJob::SubmitCorrection {
+                        generation_id,
+                        operation_type,
+                        original_text,
+                        edited_text,
+                    } => {
+                        if let Ok(credentials) = credentials {
+                            run_submit_correction(
+                                &credentials,
+                                &generation_id,
+                                &operation_type,
+                                &original_text,
+                                &edited_text,
+                            )
+                            .await;
+                        }
+                    }
+                    HttpJob::AutoAddHotWords { words } => {
+                        if let Ok(credentials) = credentials {
+                            run_auto_add_hot_words(&credentials, &words).await;
+                        }
+                    }
                 }
             });
         }
@@ -707,7 +749,42 @@ mod service {
     async fn serve(mut receiver: UnboundedReceiver<Job>) {
         // 一条长连接复用于多次听写，省掉每次取票与握手的往返。
         let mut warm: Option<RealtimeSession> = None;
-        while let Some(job) = receiver.recv().await {
+        loop {
+            let job = if crate::labs::auto_hot_words() && warm.is_some() {
+                let next_job = loop {
+                    let Some(session) = warm.as_mut() else {
+                        break receiver.recv().await;
+                    };
+                    tokio::select! {
+                        job = receiver.recv() => break job,
+                        event = session.next_event() => match event {
+                            Ok(Some(ServerEvent::HotWordSuggestions { suggestions, .. })) => {
+                                let words: Vec<String> = suggestions
+                                    .into_iter()
+                                    .map(|s| s.word)
+                                    .filter(|w| !w.trim().is_empty())
+                                    .collect();
+                                if !words.is_empty() {
+                                    let _ = http_jobs().send(HttpJob::AutoAddHotWords { words });
+                                }
+                            }
+                            Ok(Some(_)) => {}
+                            Ok(None) | Err(_) => {
+                                warm = None;
+                            }
+                        }
+                    }
+                };
+                match next_job {
+                    Some(job) => job,
+                    None => break,
+                }
+            } else {
+                match receiver.recv().await {
+                    Some(job) => job,
+                    None => break,
+                }
+            };
             let credentials = credentials();
             match job {
                 Job::Stream { audio, shared, reply } => {
@@ -837,6 +914,55 @@ mod service {
     }
 
     /// 网易 `utterance.start` 的 `sourceLanguage`：固定 `AUTO`（对齐官方两端不锁语种的行为）。
+    async fn run_submit_correction(
+        credentials: &Credentials,
+        generation_id: &str,
+        operation_type: &str,
+        original_text: &str,
+        edited_text: &str,
+    ) {
+        let Ok(client) = ApiClient::new(None, Some(credentials.cookie.clone())) else {
+            return;
+        };
+        let finished_at = chrono::Utc::now().to_rfc3339();
+        if let Err(error) = client
+            .submit_generation_correction(
+                &credentials.context,
+                &credentials.meta,
+                now_ms(),
+                generation_id,
+                operation_type,
+                original_text,
+                edited_text,
+                &finished_at,
+            )
+            .await
+        {
+            tracing::debug!(%error, generation_id, "NetEase correction submission failed");
+        }
+    }
+
+    async fn run_auto_add_hot_words(credentials: &Credentials, words: &[String]) {
+        let Ok(client) = ApiClient::new(None, Some(credentials.cookie.clone())) else {
+            return;
+        };
+        let mut added = Vec::new();
+        for word in words {
+            if client
+                .add_hot_word(&credentials.context, &credentials.meta, now_ms(), word)
+                .await
+                .is_ok()
+            {
+                added.push(word.clone());
+            }
+        }
+        if !added.is_empty() {
+            tracing::info!(?added, "auto-added NetEase hot words from correction");
+            #[cfg(target_os = "windows")]
+            crate::windows::bluetooth_notify::notify_hot_words_added(&added);
+        }
+    }
+
     fn source_language() -> String {
         // 对齐官方行为：官方电脑端 1.3.2 的 buildStartPayload() 写死
         // sourceLanguage:"AUTO"，官方手机端更是完全不发该字段——两端都不锁语种，
@@ -996,8 +1122,23 @@ mod service {
                 None
             }
             // 润色结果就是要贴出去的文字；没有就用原始识别。
-            ServerEvent::GenerationCompleted { result_text, .. } => {
-                Some(Ok(usable(&result_text, transcript)))
+            ServerEvent::GenerationCompleted {
+                result_text,
+                generation_id,
+                operation,
+                ..
+            } => {
+                let text = usable(&result_text, transcript);
+                if !generation_id.is_empty() && !text.is_empty() {
+                    *LAST_GENERATION
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = Some(super::GenerationMeta {
+                        generation_id,
+                        operation,
+                        original_text: text.clone(),
+                    });
+                }
+                Some(Ok(text))
             }
             // 没听出内容；万一识别出了原文而润色说空，原文照交。
             ServerEvent::GenerationFailed { code, .. } if code == "ASR_EMPTY_RESULT" => {
@@ -1481,6 +1622,27 @@ mod service {
     }
 
     /// 在调用线程上阻塞地拉取翻译目标语言列表（UI 在工作线程里调它）。
+    pub(crate) fn take_last_generation() -> Option<super::GenerationMeta> {
+        LAST_GENERATION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    pub(crate) fn submit_correction(
+        generation_id: String,
+        operation_type: String,
+        original_text: String,
+        edited_text: String,
+    ) {
+        let _ = http_jobs().send(HttpJob::SubmitCorrection {
+            generation_id,
+            operation_type,
+            original_text,
+            edited_text,
+        });
+    }
+
     pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {
         let (reply, replies) = mpsc::channel();
         http_jobs()
@@ -1602,6 +1764,18 @@ mod service {
 
     pub(crate) fn hot_words(_action: super::HotAction) -> Outcome<Vec<super::HotWord>> {
         Err("the speech service is only built for Windows".into())
+    }
+
+    pub(crate) fn take_last_generation() -> Option<super::GenerationMeta> {
+        None
+    }
+
+    pub(crate) fn submit_correction(
+        _generation_id: String,
+        _operation_type: String,
+        _original_text: String,
+        _edited_text: String,
+    ) {
     }
 
     pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {

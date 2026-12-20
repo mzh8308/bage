@@ -208,10 +208,28 @@ fn align_logged_in_at(store: &SettingsStore, now_ms: i64) {
     let _ = store.save_raw_json(&root);
 }
 
-/// 清理登录窗口的 WebView2 数据目录（退出登录时调用）。
+/// 清理登录窗口的 WebView2 数据目录（退出登录或关闭登录窗口后调用）。
 pub fn clear_login_data(store: &SettingsStore) {
     let dir = store.data_dir().join("webview2-login");
-    let _ = std::fs::remove_dir_all(dir);
+    remove_dir_with_retry(&dir);
+}
+
+/// Windows 下 WebView2 子进程退出释放文件句柄有几百毫秒延迟，
+/// 用短退避重试确保临时缓存目录被彻底删除。
+fn remove_dir_with_retry(dir: &std::path::Path) {
+    if !dir.exists() {
+        return;
+    }
+    for attempt in 0..16 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 15 => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 /// 用 WebView 登录完成后的 Cookie 头换取账号资料并持久化会话。
@@ -266,8 +284,8 @@ fn run_windows_login(store: &SettingsStore, device_id: &str) -> LoginResult {
         // 过程管，它把 tao 传的创建参数当成自己的结构体解引用，第一条消息进程就崩。
         .with_window_classname("BageshuoLoginWindow")
         .with_title("登录有道账号")
-        .with_inner_size(LogicalSize::new(1020.0, 780.0))
-        .with_min_inner_size(LogicalSize::new(860.0, 620.0))
+        .with_inner_size(LogicalSize::new(480.0, 580.0))
+        .with_min_inner_size(LogicalSize::new(420.0, 500.0))
         .build(&event_loop)
     {
         Ok(w) => w,
@@ -278,8 +296,9 @@ fn run_windows_login(store: &SettingsStore, device_id: &str) -> LoginResult {
     let script = build_bridge_script(device_id, &screen);
 
     let data_dir = store.data_dir().join("webview2-login");
+    remove_dir_with_retry(&data_dir);
     let _ = std::fs::create_dir_all(&data_dir);
-    let mut web_context = WebContext::new(Some(data_dir));
+    let mut web_context = WebContext::new(Some(data_dir.clone()));
 
     let ipc_signal = std::sync::Arc::new(AtomicBool::new(false));
     let ipc_signal_for_handler = ipc_signal.clone();
@@ -363,6 +382,14 @@ fn run_windows_login(store: &SettingsStore, device_id: &str) -> LoginResult {
     });
 
     let cookie = finished_cookie.borrow_mut().take();
+    drop(webview);
+    drop(web_context);
+    drop(window);
+    drop(event_loop);
+    let cleanup_dir = data_dir;
+    let _ = std::thread::Builder::new()
+        .name("bageshuo-webview-cleanup".into())
+        .spawn(move || remove_dir_with_retry(&cleanup_dir));
     match cookie {
         Some(cookie) => complete_login_with_cookie(store, &cookie),
         None => LoginResult::Cancelled,

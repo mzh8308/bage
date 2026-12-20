@@ -33,6 +33,8 @@ pub const USAGE_OVERVIEW_PATH: &str = "/api/v1/usage/overview";
 pub const PERSONALIZATION_PATH: &str = "/api/v1/personalization";
 /// 热词列表（Observed）。
 pub const HOT_WORDS_PATH: &str = "/api/v1/hot-words";
+/// 改字纠错上报接口前缀（Observed：`/api/v1/personalization/generations/{id}/correction`）。
+pub const GENERATION_CORRECTION_PREFIX: &str = "/api/v1/personalization/generations";
 /// 登录用户标识头（Observed；部分模块会附带，网关主要按 Cookie 鉴权）。
 pub const HEADER_USER: &str = "X-Typeless-User";
 
@@ -383,6 +385,41 @@ impl ApiClient {
             .query(&request.params)
             .header(reqwest::header::ACCEPT, "application/json");
         let body = self.send(self.apply_auth(builder), "热词接口").await?;
+        parse_envelope(&body)
+    }
+
+    /// 上报用户在粘贴后的手动改字纠错，供网易云端抽取并推送 `hot-word.suggestions`：
+    /// `POST /api/v1/personalization/generations/{generation_id}/correction`。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_generation_correction(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+        generation_id: &str,
+        operation_type: &str,
+        original_text: &str,
+        edited_text: &str,
+        edit_finished_at: &str,
+    ) -> Result<serde_json::Value> {
+        check_hot_word_id(generation_id)?;
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!(
+            "{}{}/{}/correction",
+            self.base_url, GENERATION_CORRECTION_PREFIX, generation_id
+        );
+        let builder = self
+            .http
+            .post(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&serde_json::json!({
+                "operationType": operation_type,
+                "originalText": original_text,
+                "editedText": edited_text,
+                "editFinishedAt": edit_finished_at,
+            }));
+        let body = self.send(self.apply_auth(builder), "纠错学习接口").await?;
         parse_envelope(&body)
     }
 

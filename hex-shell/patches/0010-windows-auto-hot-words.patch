@@ -1,0 +1,634 @@
+diff --git a/src/app_settings/labs.rs b/src/app_settings/labs.rs
+index 8b76261..da8c43b 100644
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -168,6 +168,8 @@ pub struct LabsSettings {
+     /// instead of closing it on media playback or after the 20 s burst window;
+     /// headset audio stays in call quality while the microphone is open.
+     pub keep_bluetooth_mic_warm: bool,
++    /// Observe manual edits after pasting a NetEase dictation and auto-learn hot words (Windows).
++    pub auto_hot_words: bool,
+     /// `hex dictation start|toggle --mic <name>` records that dictation from
+     /// the microphone named, leaving the saved one as it is (macOS; Labs ›
+     /// Pick the microphone from the CLI).
+@@ -760,6 +762,7 @@ impl Default for LabsSettings {
+             keep_microphone_open: false,
+             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
+             keep_bluetooth_mic_warm: false,
++            auto_hot_words: false,
+             dictation_mic: false,
+             backup_microphone: false,
+             backup_microphone_device: None,
+diff --git a/src/control/settings/registry.rs b/src/control/settings/registry.rs
+index 9449c21..f1abc05 100644
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -460,6 +460,11 @@ pub(super) const KEYS: &[Key] = &[
+         Kind::Bool,
+         "Labs: keep a Bluetooth headset's microphone open between dictations so recording starts right away without Bluetooth profile switching; headset audio quality stays active while open (macOS)",
+     ),
++    key(
++        "labs.auto_hot_words",
++        Kind::Bool,
++        "Labs: observe manual edits right after pasting a NetEase dictation and automatically add suggested hot words to the cloud dictionary (Windows)",
++    ),
+     key(
+         "labs.dictation_mic",
+         Kind::Bool,
+diff --git a/src/labs/card.rs b/src/labs/card.rs
+index 5ffa7c1..2bf21dd 100644
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -118,6 +118,7 @@ impl Feature {
+             Self::RiseAndFallSounds => "Rise and fall sounds",
+             Self::MeetAppSpeakerNames => "Google Meet speaker names",
+             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
++            Self::AutoHotWords => "Auto-learn hot words",
+             Self::DictationMic => "Pick the microphone from the CLI",
+             Self::BackupMicrophone => "Backup microphone",
+             Self::AirPodsDirectCapture => "AirPods direct microphone",
+@@ -476,6 +477,9 @@ impl Feature {
+             Self::KeepBluetoothMicWarm => {
+                 "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
+             }
++            Self::AutoHotWords => {
++                "Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary."
++            }
+             Self::DictationMic => {
+                 "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays."
+             }
+diff --git a/src/labs/description.rs b/src/labs/description.rs
+index ca5c251..4e5cb42 100644
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -339,6 +339,9 @@ impl Feature {
+             Self::KeepBluetoothMicWarm => {
+                 "Keep a Bluetooth headset's microphone open between dictations on macOS so recording starts right away without profile switching; headset audio quality stays active while the microphone is open"
+             }
++            Self::AutoHotWords => {
++                "Watch for manual edits right after pasting a NetEase dictation on Windows and automatically add suggested hot words to the cloud dictionary"
++            }
+             Self::BackupMicrophone => {
+                 "When the saved microphone opens but delivers only digital silence (a wireless receiver whose transmitter is off), that dictation records from the backup (labs.backup_microphone_device, System default by default) with no audio lost; every dictation checks the saved microphone again (macOS)"
+             }
+diff --git a/src/labs/feature.rs b/src/labs/feature.rs
+index bef3db1..7ff7f64 100644
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -296,6 +296,7 @@ define_features! {
+     RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
+     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
+     KeepBluetoothMicWarm => labs(keep_bluetooth_mic_warm), "keep-bluetooth-mic-warm", Dictation, Everyone, MACOS_WINDOWS, 20261203;
++    AutoHotWords => labs(auto_hot_words), "auto-hot-words", Dictation, Everyone, WINDOWS, 20261220;
+     DictationMic => labs(dictation_mic), "dictation-mic", Dictation, Everyone, MACOS, 20261210;
+     BackupMicrophone => labs(backup_microphone), "backup-microphone", Dictation, Everyone, MACOS, 20261210, extra: ["labs.backup_microphone_device"];
+     AirPodsDirectCapture => labs(airpods_direct_capture), "airpods-direct-capture", Dictation, Everyone, LINUX, 20261203;
+diff --git a/src/labs/gates.rs b/src/labs/gates.rs
+index 73e0bb4..fa7cace 100644
+--- a/src/labs/gates.rs
++++ b/src/labs/gates.rs
+@@ -544,6 +544,12 @@ pub fn keep_bluetooth_mic_warm() -> bool {
+     feature_on(Feature::KeepBluetoothMicWarm)
+ }
+ 
++/// Labs › Auto-learn hot words: observe manual edits after pasting a NetEase
++/// dictation and auto-add suggested hot words to the cloud dictionary.
++pub fn auto_hot_words() -> bool {
++    feature_on(Feature::AutoHotWords)
++}
++
+ /// Labs › Pick the microphone from the CLI: `hex dictation --mic` records
+ /// one dictation from the microphone named (macOS; read by each control
+ /// request that names one).
+diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
+index 31f4c69..70cf6cb 100644
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -1041,6 +1041,11 @@ fn rows(ui: &Ui) -> Vec<Row> {
+     // macOS opens dictation's microphone through Apple's voice processing, so
+     // Control Center's Mic Mode can offer Voice Isolation, and can keep a
+     // Bluetooth dictation microphone warm across dictations.
++    if caps.os == super::platform::Os::Windows
++        && crate::transcription::engine::netease::ui_enabled()
++    {
++        rows.push(row(Feature::AutoHotWords, Some(&MIC)));
++    }
+     if caps.os == super::platform::Os::Macos {
+         rows.push(row(Feature::KeepBluetoothMicWarm, Some(&MIC)));
+         rows.push(row(Feature::AirpodsStereo, Some(&MIC)));
+diff --git a/src/rune_ui/labs/keys.rs b/src/rune_ui/labs/keys.rs
+index 0297204..810a80e 100644
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -123,6 +123,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
+         Feature::RiseAndFallSounds => "lab-rise-and-fall-sounds",
+         Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
+         Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
++        Feature::AutoHotWords => "lab-auto-hot-words",
+         Feature::DictationMic => "lab-dictation-mic",
+         Feature::BackupMicrophone => "lab-backup-microphone",
+         Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
+diff --git a/src/windows.rs b/src/windows.rs
+index 301c791..7e9de09 100644
+--- a/src/windows.rs
++++ b/src/windows.rs
+@@ -5,6 +5,7 @@ pub(crate) mod context;
+ pub(crate) mod dictation;
+ pub(crate) mod full_screen;
+ pub(crate) mod gpu_fallback;
++pub(crate) mod hot_word_learn;
+ pub(crate) mod input;
+ pub(crate) mod login_item;
+ pub(crate) mod netease_actions;
+diff --git a/src/windows/bluetooth_notify.rs b/src/windows/bluetooth_notify.rs
+index 838530e..878e3db 100644
+--- a/src/windows/bluetooth_notify.rs
++++ b/src/windows/bluetooth_notify.rs
+@@ -42,10 +42,40 @@ pub(crate) fn notify_bluetooth_microphone(device_name: &str) {
+         *guard = Some((trimmed.to_owned(), now));
+     }
+ 
+-    static WORKER: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
++    send_notice(Notice {
++        tip: "Hex 蓝牙麦克风".to_owned(),
++        title: "已切换至蓝牙麦克风".to_owned(),
++        body: format!(
++            "当前麦克风：{trimmed}（已启用蓝牙防卡顿模式，空闲自动释放以保护音质）"
++        ),
++    });
++}
++
++/// Non-blocking: schedules a silent Windows notification when auto-learned
++/// NetEase hot words have been added to the user's cloud dictionary.
++pub(crate) fn notify_hot_words_added(words: &[String]) {
++    if words.is_empty() {
++        return;
++    }
++    let joined = words.join("、");
++    send_notice(Notice {
++        tip: "Hex 自动热词".to_owned(),
++        title: "已自动添加热词".to_owned(),
++        body: format!("「{joined}」已加入网易云端词典"),
++    });
++}
++
++struct Notice {
++    tip: String,
++    title: String,
++    body: String,
++}
++
++fn send_notice(notice: Notice) {
++    static WORKER: OnceLock<Option<SyncSender<Notice>>> = OnceLock::new();
+     let Some(sender) = WORKER
+         .get_or_init(|| {
+-            let (tx, rx) = mpsc::sync_channel::<String>(2);
++            let (tx, rx) = mpsc::sync_channel::<Notice>(4);
+             std::thread::Builder::new()
+                 .name("hex-bt-notify".into())
+                 .spawn(move || run_worker(rx))
+@@ -56,10 +86,10 @@ pub(crate) fn notify_bluetooth_microphone(device_name: &str) {
+     else {
+         return;
+     };
+-    let _ = sender.try_send(trimmed.to_owned());
++    let _ = sender.try_send(notice);
+ }
+ 
+-fn run_worker(rx: mpsc::Receiver<String>) {
++fn run_worker(rx: mpsc::Receiver<Notice>) {
+     let class_name: [u16; 7] = [
+         b'S' as u16,
+         b'T' as u16,
+@@ -111,7 +141,7 @@ fn run_worker(rx: mpsc::Receiver<String>) {
+             rx.recv().ok()
+         };
+ 
+-        let Some(device_name) = next else {
++        let Some(notice) = next else {
+             break;
+         };
+ 
+@@ -129,19 +159,16 @@ fn run_worker(rx: mpsc::Receiver<String>) {
+         nid.uID = NOTIFY_ICON_ID;
+         nid.uFlags = NIF_INFO | NIF_TIP;
+         nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+-        write_utf16_nul(&mut nid.szTip, "Hex 蓝牙麦克风");
+-        write_utf16_nul(&mut nid.szInfoTitle, "已切换至蓝牙麦克风");
+-        let body = format!(
+-            "当前麦克风：{device_name}（已启用蓝牙防卡顿模式，空闲自动释放以保护音质）"
+-        );
+-        write_utf16_nul(&mut nid.szInfo, &body);
++        write_utf16_nul(&mut nid.szTip, &notice.tip);
++        write_utf16_nul(&mut nid.szInfoTitle, &notice.title);
++        write_utf16_nul(&mut nid.szInfo, &notice.body);
+ 
+         // SAFETY: `nid` is fully initialized with valid `cbSize` and NUL-terminated UTF-16 buffers.
+         let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
+         if added != 0 {
+             active_icon = Some(nid);
+         } else {
+-            tracing::debug!(device = %device_name, "Shell_NotifyIconW failed for Bluetooth notification");
++            tracing::debug!(title = %notice.title, "Shell_NotifyIconW failed for Windows notification");
+         }
+     }
+ 
+diff --git a/src/windows/dictation/output.rs b/src/windows/dictation/output.rs
+index 0b9cc53..db8d9ad 100644
+--- a/src/windows/dictation/output.rs
++++ b/src/windows/dictation/output.rs
+@@ -43,9 +43,17 @@ impl OutputAdapter for WindowsOutputAdapter<'_> {
+                 })
+             }
+             InsertPlan::Paste { send, standalone } => {
++                let before_snapshot = if !send {
++                    crate::windows::hot_word_learn::capture_before_paste()
++                } else {
++                    None
++                };
+                 let pasted = paster
+                     .paste(text, self.terminal_paste, self.return_to, standalone)
+                     .map_err(|error| format!("{error:#}"))?;
++                if pasted == Paste::Sent && !send {
++                    crate::windows::hot_word_learn::arm_after_paste(before_snapshot, text);
++                }
+                 if pasted == Paste::Sent && send {
+                     let sent = paster
+                         .press_return()
+diff --git a/src/windows/hot_word_learn.rs b/src/windows/hot_word_learn.rs
+new file mode 100644
+index 0000000..29fff07
+--- /dev/null
++++ b/src/windows/hot_word_learn.rs
+@@ -0,0 +1,357 @@
++//! Lightweight post-paste edit observer for NetEase auto-hot-word learning
++//! (`Labs › Auto-learn hot words`, Windows only).
++//!
++//! Zero idle overhead: when disabled or not armed, the keyboard hook executes a
++//! single `AtomicBool::load(Ordering::Relaxed)`. After a NetEase dictation is
++//! pasted, a single background thread reads bounded UI Automation text snapshots
++//! (with 200 ms provider timeouts) before and after paste, anchors the inserted
++//! span via prefix/suffix matching, and submits the user's manual edit once
++//! typing settles or Enter is pressed.
++
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
++use std::sync::{Mutex, OnceLock};
++use std::time::{Duration, Instant};
++
++use windows::Win32::System::Com::{
++    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
++};
++use windows::Win32::UI::Accessibility::{
++    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationTextPattern,
++    IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
++};
++use windows::core::Interface;
++use windows_sys::Win32::Foundation::HWND;
++use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
++use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
++
++/// Maximum document length read via UIA; larger editors are skipped silently.
++const MAX_OBSERVED_CHARS: usize = 8_000;
++/// Delay after paste before taking the post-paste anchor snapshot.
++const POST_PASTE_SETTLE: Duration = Duration::from_millis(140);
++/// Typing quiet period before extracting the edited text.
++const EDIT_SETTLE_DELAY: Duration = Duration::from_millis(1_800);
++/// Maximum time an armed observer watches a single paste.
++const OBSERVE_WINDOW: Duration = Duration::from_secs(15);
++/// UIA provider connection/transaction timeout in milliseconds.
++const UIA_TIMEOUT_MS: u32 = 200;
++/// Maximum prefix/suffix anchor length in Unicode scalar values.
++const ANCHOR_CHARS: usize = 24;
++
++static ARMED: AtomicBool = AtomicBool::new(false);
++static ENTER_PRESSED: AtomicBool = AtomicBool::new(false);
++static KEY_SEQ: AtomicU64 = AtomicU64::new(0);
++static LAST_KEY_AT: Mutex<Option<Instant>> = Mutex::new(None);
++
++/// Snapshot captured before a paste so we can anchor the inserted span.
++pub(crate) struct PrePasteSnapshot {
++    hwnd: usize,
++    text: Option<String>,
++}
++
++struct ArmRequest {
++    hwnd: usize,
++    before_text: Option<String>,
++    pasted_text: String,
++    generation_id: String,
++    operation: String,
++    original_text: String,
++}
++
++/// Called from the global Windows keyboard hook on `WM_KEYDOWN`.
++/// Fast path when not armed: one relaxed atomic load.
++pub(crate) fn on_key_down(vk: u32) {
++    if !ARMED.load(Ordering::Relaxed) {
++        return;
++    }
++    if vk == u32::from(VK_RETURN) {
++        ENTER_PRESSED.store(true, Ordering::Release);
++    }
++    KEY_SEQ.fetch_add(1, Ordering::Release);
++    if let Ok(mut guard) = LAST_KEY_AT.try_lock() {
++        *guard = Some(Instant::now());
++    }
++}
++
++/// Captures a bounded UIA snapshot of the currently focused input before paste.
++/// Returns `None` immediately when Labs › Auto-learn hot words is off.
++pub(crate) fn capture_before_paste() -> Option<PrePasteSnapshot> {
++    if !crate::labs::auto_hot_words() || !crate::transcription::engine::netease::enabled() {
++        return None;
++    }
++    // SAFETY: returns the foreground HWND (or null).
++    let hwnd = unsafe { GetForegroundWindow() } as usize;
++    if hwnd == 0 {
++        return None;
++    }
++    let text = read_focused_text_bounded();
++    Some(PrePasteSnapshot { hwnd, text })
++}
++
++/// Arms the background observer for a completed paste. Non-blocking.
++pub(crate) fn arm_after_paste(before: Option<PrePasteSnapshot>, pasted_text: &str) {
++    let Some(before) = before else {
++        return;
++    };
++    let Some(meta) = crate::transcription::engine::netease::take_last_generation() else {
++        return;
++    };
++    let trimmed = pasted_text.trim();
++    if trimmed.is_empty() || trimmed.chars().count() > 600 {
++        return;
++    }
++    let Some(sender) = worker() else {
++        return;
++    };
++    let _ = sender.try_send(ArmRequest {
++        hwnd: before.hwnd,
++        before_text: before.text,
++        pasted_text: pasted_text.to_owned(),
++        generation_id: meta.generation_id,
++        operation: meta.operation,
++        original_text: meta.original_text,
++    });
++}
++
++fn worker() -> Option<&'static SyncSender<ArmRequest>> {
++    static WORKER: OnceLock<Option<SyncSender<ArmRequest>>> = OnceLock::new();
++    WORKER
++        .get_or_init(|| {
++            let (tx, rx) = mpsc::sync_channel::<ArmRequest>(2);
++            std::thread::Builder::new()
++                .name("hex-hotword-learn".into())
++                .spawn(move || run_worker(rx))
++                .ok()?;
++            Some(tx)
++        })
++        .as_ref()
++}
++
++fn run_worker(rx: mpsc::Receiver<ArmRequest>) {
++    while let Ok(req) = rx.recv() {
++        observe_one(req, &rx);
++    }
++}
++
++fn observe_one(req: ArmRequest, rx: &mpsc::Receiver<ArmRequest>) {
++    // Wait briefly for the target app to apply Ctrl+V.
++    if let Ok(newer) = rx.recv_timeout(POST_PASTE_SETTLE) {
++        return observe_one(newer, rx);
++    }
++    if foreground_hwnd() != req.hwnd {
++        return;
++    }
++    let Some(after_text) = read_focused_text_bounded() else {
++        return;
++    };
++    let Some((prefix, suffix)) = locate_anchors(
++        req.before_text.as_deref(),
++        &after_text,
++        &req.pasted_text,
++    ) else {
++        return;
++    };
++
++    let start_seq = KEY_SEQ.load(Ordering::Acquire);
++    ENTER_PRESSED.store(false, Ordering::Release);
++    if let Ok(mut guard) = LAST_KEY_AT.lock() {
++        *guard = None;
++    }
++    ARMED.store(true, Ordering::Release);
++
++    let deadline = Instant::now() + OBSERVE_WINDOW;
++    let mut saw_edit_key = false;
++
++    loop {
++        let now = Instant::now();
++        if now >= deadline || foreground_hwnd() != req.hwnd {
++            break;
++        }
++        let seq = KEY_SEQ.load(Ordering::Acquire);
++        if seq != start_seq {
++            saw_edit_key = true;
++        }
++        let enter = ENTER_PRESSED.load(Ordering::Acquire);
++        if saw_edit_key {
++            let settled = LAST_KEY_AT
++                .lock()
++                .ok()
++                .and_then(|g| *g)
++                .is_some_and(|at| now.saturating_duration_since(at) >= EDIT_SETTLE_DELAY);
++            if enter || settled {
++                if let Some(current) = read_focused_text_bounded()
++                    && let Some(edited) = extract_edited(&current, &prefix, &suffix)
++                    && is_valid_correction(&req.pasted_text, &edited)
++                {
++                    tracing::debug!(
++                        generation_id = %req.generation_id,
++                        "submitting post-paste correction for NetEase hot-word learning"
++                    );
++                    crate::transcription::engine::netease::submit_correction(
++                        req.generation_id,
++                        req.operation,
++                        req.original_text,
++                        edited,
++                    );
++                }
++                break;
++            }
++        }
++        match rx.recv_timeout(Duration::from_millis(120)) {
++            Ok(newer) => {
++                ARMED.store(false, Ordering::Release);
++                return observe_one(newer, rx);
++            }
++            Err(RecvTimeoutError::Timeout) => {}
++            Err(RecvTimeoutError::Disconnected) => break,
++        }
++    }
++
++    ARMED.store(false, Ordering::Release);
++}
++
++fn foreground_hwnd() -> usize {
++    // SAFETY: returns current foreground window handle or null.
++    let hwnd: HWND = unsafe { GetForegroundWindow() };
++    hwnd as usize
++}
++
++/// Reads the focused element's text through Windows UI Automation with a 200 ms
++/// provider timeout. Returns `None` if unavailable or longer than `MAX_OBSERVED_CHARS`.
++fn read_focused_text_bounded() -> Option<String> {
++    // SAFETY: initializes COM on this thread (balanced by `CoUninitialize` below).
++    let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
++    let should_uninit = com_hr.is_ok();
++    let result = read_focused_text_inner();
++    if should_uninit {
++        // SAFETY: paired with successful `CoInitializeEx` above.
++        unsafe { CoUninitialize() };
++    }
++    result.filter(|s| s.chars().count() <= MAX_OBSERVED_CHARS)
++}
++
++fn read_focused_text_inner() -> Option<String> {
++    // SAFETY: creates the in-proc Windows UI Automation client object.
++    let auto: IUIAutomation = unsafe {
++        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
++            .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
++            .ok()?
++    };
++    if let Ok(auto2) = auto.cast::<IUIAutomation2>() {
++        // SAFETY: sets bounded UIA timeouts on our own client instance.
++        unsafe {
++            let _ = auto2.SetConnectionTimeout(UIA_TIMEOUT_MS);
++            let _ = auto2.SetTransactionTimeout(UIA_TIMEOUT_MS);
++        }
++    }
++    // SAFETY: queries the currently focused UIA element.
++    let elem = unsafe { auto.GetFocusedElement().ok()? };
++    // SAFETY: reads ValuePattern if supported by the focused control.
++    if let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_ValuePatternId) }
++        && let Ok(val) = pat.cast::<IUIAutomationValuePattern>()
++        && let Ok(bstr) = unsafe { val.CurrentValue() }
++    {
++        return Some(bstr.to_string());
++    }
++    // SAFETY: falls back to TextPattern (RichEdit / browsers / Word / VS Code).
++    if let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_TextPatternId) }
++        && let Ok(text_pat) = pat.cast::<IUIAutomationTextPattern>()
++        && let Ok(range) = unsafe { text_pat.DocumentRange() }
++        && let Ok(bstr) = unsafe { range.GetText(MAX_OBSERVED_CHARS as i32) }
++    {
++        return Some(bstr.to_string());
++    }
++    None
++}
++
++/// Locates short prefix and suffix anchors around `pasted` inside `after`.
++fn locate_anchors(before: Option<&str>, after: &str, pasted: &str) -> Option<(String, String)> {
++    if pasted.is_empty() {
++        return None;
++    }
++    // Prefer the rightmost occurrence if `before` is absent, or the occurrence
++    // right after the common prefix with `before` when `before` is available.
++    let start = if let Some(before) = before {
++        let common_prefix_bytes = before
++            .char_indices()
++            .zip(after.char_indices())
++            .take_while(|((_, a), (_, b))| a == b)
++            .last()
++            .map(|((idx, ch), _)| idx + ch.len_utf8())
++            .unwrap_or(0);
++        let search_from = common_prefix_bytes.min(after.len());
++        after[search_from..]
++            .find(pasted)
++            .map(|rel| search_from + rel)
++            .or_else(|| after.rfind(pasted))?
++    } else {
++        after.rfind(pasted)?
++    };
++    let end = start + pasted.len();
++    let prefix = tail_chars(&after[..start], ANCHOR_CHARS);
++    let suffix = head_chars(&after[end..], ANCHOR_CHARS);
++    Some((prefix, suffix))
++}
++
++fn extract_edited(current: &str, prefix: &str, suffix: &str) -> Option<String> {
++    let start = if prefix.is_empty() {
++        0
++    } else {
++        current.rfind(prefix)? + prefix.len()
++    };
++    let rest = &current[start..];
++    let end = if suffix.is_empty() {
++        rest.len()
++    } else {
++        rest.find(suffix)?
++    };
++    Some(rest[..end].to_string())
++}
++
++fn is_valid_correction(pasted: &str, edited: &str) -> bool {
++    let p = pasted.trim();
++    let e = edited.trim();
++    if e.is_empty() || e == p {
++        return false;
++    }
++    let p_len = p.chars().count();
++    let e_len = e.chars().count();
++    // Reject massive rewrites or unrelated buffer changes.
++    e_len <= p_len.saturating_mul(2).saturating_add(20)
++}
++
++fn tail_chars(s: &str, max_chars: usize) -> String {
++    let count = s.chars().count();
++    if count <= max_chars {
++        s.to_owned()
++    } else {
++        s.chars().skip(count - max_chars).collect()
++    }
++}
++
++fn head_chars(s: &str, max_chars: usize) -> String {
++    s.chars().take(max_chars).collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn anchors_extract_manual_edit_cleanly() {
++        let before = "今天测试一下";
++        let pasted = "八哥说语音输入";
++        let after = "今天测试一下八哥说语音输入";
++        let (prefix, suffix) = locate_anchors(Some(before), after, pasted).unwrap();
++        let current = "今天测试一下叭哥说语音输入";
++        let edited = extract_edited(current, &prefix, &suffix).unwrap();
++        assert_eq!(edited, "叭哥说语音输入");
++        assert!(is_valid_correction(pasted, &edited));
++    }
++
++    #[test]
++    fn identical_or_empty_edits_are_ignored() {
++        assert!(!is_valid_correction("叭哥说", "叭哥说"));
++        assert!(!is_valid_correction("叭哥说", "   "));
++    }
++}
+diff --git a/src/windows/input.rs b/src/windows/input.rs
+index 5d7a366..4fc1b83 100644
+--- a/src/windows/input.rs
++++ b/src/windows/input.rs
+@@ -738,6 +738,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
+     // and both must know what AltGr sent.
+     modifiers::note_left_control(left_control, is_down);
+     let vk = track_numpad(event, is_down).unwrap_or(event.vkCode);
++    if is_down {
++        crate::windows::hot_word_learn::on_key_down(vk);
++    }
+     // Injected keys carry whatever time their sender gave them, so they
+     // are stamped with the time the hook sees them.
+     let time = if event.flags & LLKHF_INJECTED != 0 {

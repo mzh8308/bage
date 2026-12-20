@@ -471,10 +471,10 @@ index 0000000..838530e
 +    }
 +}
 diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
-index 14a71c2..4f6da47 100644
+index 14a71c2..aacf527 100644
 --- a/src/windows/dictation.rs
 +++ b/src/windows/dictation.rs
-@@ -45,6 +45,73 @@ const STREAM_WAIT: Duration = Duration::from_millis(50);
+@@ -45,6 +45,59 @@ const STREAM_WAIT: Duration = Duration::from_millis(50);
  /// event or a command ends it at once ([`wake`]); settings and Annotate's
  /// controls are taken within it.
  const IDLE_RELEASED_WAIT: Duration = Duration::from_millis(50);
@@ -484,12 +484,6 @@ index 14a71c2..4f6da47 100644
 +/// How often to check whether another app started audio playback while a
 +/// Bluetooth microphone is lingering after dictation.
 +const BLUETOOTH_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
-+/// RMS level below which a newly opened Bluetooth HFP chunk still counts as
-+/// profile-switch silence rather than live microphone audio.
-+const BLUETOOTH_SILENCE_DBFS: f32 = -70.0;
-+/// Maximum time to wait for a newly opened Bluetooth microphone to rise above
-+/// profile-switch silence before promoting a pending capture anyway.
-+const BLUETOOTH_SETTLE_CAP: Duration = Duration::from_millis(2_500);
 +
 +#[derive(Default)]
 +struct WindowsBluetoothPolicy {
@@ -537,23 +531,14 @@ index 14a71c2..4f6da47 100644
 +        .configured_window()
 +        .map_or(Duration::ZERO, |window| window.min(BLUETOOTH_BURST_WINDOW))
 +}
-+
-+fn rms_dbfs(samples: &[f32]) -> f32 {
-+    if samples.is_empty() {
-+        return f32::NEG_INFINITY;
-+    }
-+    let mean = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
-+    10.0 * mean.max(f32::MIN_POSITIVE).log10()
-+}
  
  /// The running listener's thread, which [`wake`] unparks.
  static LISTENER: Mutex<Option<thread::Thread>> = Mutex::new(None);
-@@ -295,39 +362,42 @@ pub fn run(
+@@ -295,39 +348,41 @@ pub fn run(
      // Labs › Keep mic open after dictating: a finished capture's
      // microphone stays open for its window before release.
      let mut linger = MicrophoneLinger::default();
 +    let mut bluetooth_policy = WindowsBluetoothPolicy::default();
-+    let mut bt_settle_since: Option<Instant> = None;
      let mut device = device;
 -    let mut input = create_input(
 +    let (mut input, bt_idle_name) = create_input(
@@ -603,7 +588,7 @@ index 14a71c2..4f6da47 100644
      let mut phase = CapturePhase::default();
      let mut recording_ocr: Option<crate::dictation::ocr_capture::OcrCapture> = None;
      if shutdown.load(Ordering::Relaxed) {
-@@ -406,18 +476,37 @@ pub fn run(
+@@ -406,18 +461,35 @@ pub fn run(
      // its event sites share, so a press handled in the same pass still sees a
      // closed microphone at once when the lab is off.
      macro_rules! release_microphone {
@@ -633,7 +618,6 @@ index 14a71c2..4f6da47 100644
 +                        bluetooth_policy.clear();
 +                        input.close();
 +                        audio_ready = false;
-+                        bt_settle_since = None;
 +                    }
 +                }
 +            } else {
@@ -644,7 +628,6 @@ index 14a71c2..4f6da47 100644
 +                {
 +                    input.close();
 +                    audio_ready = false;
-+                    bt_settle_since = None;
 +                }
              }
 -        };
@@ -652,12 +635,11 @@ index 14a71c2..4f6da47 100644
      }
  
      // The window in front when the loop last looked: switching windows ends
-@@ -464,27 +553,34 @@ pub fn run(
+@@ -464,27 +536,33 @@ pub fn run(
                  || next_config.release_microphone_while_idle != release_while_idle
              {
                  drop(input);
 +                bluetooth_policy.clear();
-+                bt_settle_since = None;
                  device = next_config.device;
                  release_while_idle = next_config.release_microphone_while_idle;
 -                input = create_input(
@@ -692,30 +674,30 @@ index 14a71c2..4f6da47 100644
                  emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
              }
              if !crate::transcription::engine::netease::enabled() {
-@@ -772,8 +868,13 @@ pub fn run(
+@@ -771,9 +849,12 @@ pub fn run(
+                         if input.is_recovering() || input.is_stalled() {
                              input.retry_now();
                          }
-                         phase.begin_pending(flavour, !deliberate, return_to);
-+                        if input.is_bluetooth() {
-+                            bt_settle_since = Some(Instant::now());
-+                        } else {
-+                            bt_settle_since = None;
-+                            crate::feedback::prepare();
-+                        }
+-                        phase.begin_pending(flavour, !deliberate, return_to);
++                        // Confirm the press immediately while the microphone
++                        // opens in the background; a short tap or another app's
++                        // chord retracts it if released before audio arrives.
++                        crate::feedback::play_provisional_start();
++                        phase.begin_pending(flavour, !deliberate, return_to, true);
                          input.request_open();
 -                        crate::feedback::prepare();
                      }
                      if let Some(indicator) = &indicator {
                          indicator.send(crate::rune_hud::HudEvent::Started);
-@@ -788,6 +889,7 @@ pub fn run(
+@@ -788,6 +869,7 @@ pub fn run(
                      // Released before the opening microphone produced audio:
                      // nothing was captured, so treat it as a discard.
                      phase.take_pending();
-+                    bt_settle_since = None;
++                    crate::feedback::retract_start();
                      recording_ocr = None;
                      audio_suppressor.restore();
                      release_microphone!();
-@@ -991,6 +1093,31 @@ pub fn run(
+@@ -991,6 +1073,31 @@ pub fn run(
          ));
          let idle =
              phase.is_idle() && !service.is_active() && pending == 0 && !timeline.wants_audio();
@@ -747,35 +729,30 @@ index 14a71c2..4f6da47 100644
          // A released microphone delivers nothing: wait for the next shortcut
          // event, which is taken at once, instead of sleeping 5 ms at a time.
          if idle && !input.is_active() {
-@@ -1031,6 +1158,19 @@ pub fn run(
-                     device_label = input.device_name().to_string();
-                 }
-                 capture.ingest_with_pending(&samples, captured_through, None);
-+                // A Bluetooth headset switching into HFP delivers near-digital
-+                // silence before its microphone carries sound; wait for real
-+                // audio above `-70 dBFS` (bounded by `BLUETOOTH_SETTLE_CAP`)
-+                // before promoting a pending capture and playing the start tone.
-+                if phase.is_pending()
-+                    && input.is_bluetooth()
-+                    && let Some(since) = bt_settle_since
-+                    && since.elapsed() < BLUETOOTH_SETTLE_CAP
-+                    && rms_dbfs(&samples) < BLUETOOTH_SILENCE_DBFS
-+                {
-+                    continue;
-+                }
-+                bt_settle_since = None;
-                 // A press that could not start when it was taken begins at
-                 // the first chunk that can capture, whether the stream just
+@@ -1036,11 +1143,15 @@ pub fn run(
                  // opened or is one the press distrusted (a stalled stream the
-@@ -1237,15 +1377,25 @@ pub fn run(
+                 // loop had not read yet). The chunk anchors it with no
+                 // pre-roll: audio from before it may be from another stream.
+-                if let Some(feedback_started) = phase.promote_pending(toggle_mode) {
++                if let Some((feedback_started, play_start_tone)) =
++                    phase.promote_pending(toggle_mode)
++                {
+                     capture.start_hotkey_at(chunk_captured_through, Duration::ZERO);
+                     // The released microphone is ready only now.
+                     if feedback_started {
+-                        crate::feedback::play(crate::feedback::Tone::DictationStart);
++                        if play_start_tone {
++                            crate::feedback::play(crate::feedback::Tone::DictationStart);
++                        }
+                         audio_suppressor.suppress();
+                     }
+                     emit_state(&mut events, VoiceState::Dictating, &device_label)?;
+@@ -1237,15 +1348,21 @@ pub fn run(
                  capture = DictationCapture::new(input.sample_rate());
                  audio_ready = false;
                  device_label = input.device_name().to_string();
 +                if input.is_bluetooth() {
-+                    bt_settle_since = Some(Instant::now());
 +                    crate::windows::bluetooth_notify::notify_bluetooth_microphone(&device_label);
-+                } else {
-+                    bt_settle_since = None;
 +                }
                  // A press waiting for the reopen is still dictating.
                  emit_current_state(&mut events, phase.is_dictating(), pending, &device_label)?;
@@ -783,7 +760,6 @@ index 14a71c2..4f6da47 100644
              RecoveringAudioInputEvent::OpenFailed(error) => {
 -                if !release_while_idle {
 -                    return Err(eyre!("could not reopen microphone: {error}"));
-+                bt_settle_since = None;
 +                let stay_released = release_while_idle
 +                    || (input.is_bluetooth() && !crate::labs::keep_bluetooth_mic_warm());
 +                if !stay_released {
@@ -797,7 +773,7 @@ index 14a71c2..4f6da47 100644
                  if phase.take_pending() {
                      hotkey.command_capture(None);
                  }
-@@ -1293,47 +1443,35 @@ pub fn run(
+@@ -1293,47 +1410,35 @@ pub fn run(
      Ok(())
  }
  
@@ -867,3 +843,103 @@ index 14a71c2..4f6da47 100644
  }
  
  fn resolve_device_name(query: &str) -> Result<String> {
+diff --git a/src/windows/dictation/phase.rs b/src/windows/dictation/phase.rs
+index d8e1e4b..5cf9683 100644
+--- a/src/windows/dictation/phase.rs
++++ b/src/windows/dictation/phase.rs
+@@ -18,6 +18,8 @@ pub(super) struct PendingCapture {
+     pub(super) flavour: DictationFlavour,
+     pub(super) by_shortcut: bool,
+     pub(super) return_to: Option<CaptureWindow>,
++    /// Whether this pending capture's start tone already played on its press.
++    pub(super) start_tone_played: bool,
+ }
+ 
+ /// An active dictation capture collecting audio from the microphone.
+@@ -116,18 +118,20 @@ impl CapturePhase {
+         flavour: DictationFlavour,
+         by_shortcut: bool,
+         return_to: Option<CaptureWindow>,
++        start_tone_played: bool,
+     ) {
+         *self = Self::Pending(PendingCapture {
+             flavour,
+             by_shortcut,
+             return_to,
++            start_tone_played,
+         });
+     }
+ 
+     /// Promotes a `Pending` press to `Recording` at the first fresh audio
+-    /// chunk. Returns `Some(feedback_started)` when promoted, or `None` if not
+-    /// pending.
+-    pub(super) fn promote_pending(&mut self, toggle_mode: bool) -> Option<bool> {
++    /// chunk. Returns `Some((feedback_started, play_start_tone))` when
++    /// promoted, or `None` if not pending.
++    pub(super) fn promote_pending(&mut self, toggle_mode: bool) -> Option<(bool, bool)> {
+         let pending = match std::mem::replace(self, Self::Idle) {
+             Self::Pending(pending) => pending,
+             other => {
+@@ -136,16 +140,17 @@ impl CapturePhase {
+             }
+         };
+         let feedback_started = toggle_mode;
++        let play_start_tone = feedback_started && !pending.start_tone_played;
+         *self = Self::Recording(ActiveCapture {
+             flavour: pending.flavour,
+             by_shortcut: pending.by_shortcut,
+             return_to: pending.return_to,
+             feedback_started,
+-            start_tone_played: feedback_started,
++            start_tone_played: pending.start_tone_played || feedback_started,
+             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
+             marker: CaptureMarker::new(),
+         });
+-        Some(feedback_started)
++        Some((feedback_started, play_start_tone))
+     }
+ 
+     /// Clears a `Pending` capture back to `Idle`, dropping its `return_to`.
+@@ -185,6 +190,7 @@ impl CapturePhase {
+             flavour: active.flavour,
+             by_shortcut: active.by_shortcut,
+             return_to: active.return_to,
++            start_tone_played: false,
+         });
+     }
+ 
+@@ -281,7 +287,7 @@ mod tests {
+         assert!(!phase.is_recording());
+ 
+         // Promoting on the first fresh chunk starts cleanly without the old tone.
+-        assert_eq!(phase.promote_pending(false), Some(false));
++        assert_eq!(phase.promote_pending(false), Some((false, false)));
+         let active = phase.take_recording().expect("recording");
+         assert_eq!(active.flavour, DictationFlavour::TerminalPaste);
+         assert!(active.by_shortcut);
+@@ -289,8 +295,15 @@ mod tests {
+         assert!(!active.feedback_started);
+         assert!(!active.start_tone_played);
+ 
++        // A pending press that already played its start tone does not replay it.
++        phase.begin_pending(DictationFlavour::Normal, true, window, true);
++        assert_eq!(phase.promote_pending(true), Some((true, false)));
++        let active = phase.take_recording().expect("recording");
++        assert!(active.feedback_started);
++        assert!(active.start_tone_played);
++
+         // Discarding a pending press clears it back to Idle.
+-        phase.begin_pending(DictationFlavour::Normal, true, window);
++        phase.begin_pending(DictationFlavour::Normal, true, window, false);
+         assert!(phase.take_pending());
+         assert!(phase.is_idle());
+         assert!(!phase.take_pending());
+@@ -328,7 +341,7 @@ mod tests {
+     fn rearming_leaves_every_other_phase_alone() {
+         let mut phase = CapturePhase::default();
+         let window = Some(CaptureWindow::for_test(11, 5));
+-        phase.begin_pending(DictationFlavour::Raw, true, window);
++        phase.begin_pending(DictationFlavour::Raw, true, window, false);
+         phase.rearm_recording();
+         assert!(phase.is_pending());
+ 

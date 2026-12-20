@@ -257,10 +257,10 @@ index 0b9cc53..db8d9ad 100644
                          .press_return()
 diff --git a/src/windows/hot_word_learn.rs b/src/windows/hot_word_learn.rs
 new file mode 100644
-index 0000000..29fff07
+index 0000000..0dbaac3
 --- /dev/null
 +++ b/src/windows/hot_word_learn.rs
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,449 @@
 +//! Lightweight post-paste edit observer for NetEase auto-hot-word learning
 +//! (`Labs › Auto-learn hot words`, Windows only).
 +//!
@@ -280,8 +280,9 @@ index 0000000..29fff07
 +    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 +};
 +use windows::Win32::UI::Accessibility::{
-+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationTextPattern,
-+    IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
++    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
++    IUIAutomationTextEditPattern, IUIAutomationTextPattern, IUIAutomationValuePattern,
++    UIA_TextEditPatternId, UIA_TextPatternId, UIA_ValuePatternId,
 +};
 +use windows::core::Interface;
 +use windows_sys::Win32::Foundation::HWND;
@@ -294,6 +295,8 @@ index 0000000..29fff07
 +const POST_PASTE_SETTLE: Duration = Duration::from_millis(140);
 +/// Typing quiet period before extracting the edited text.
 +const EDIT_SETTLE_DELAY: Duration = Duration::from_millis(1_800);
++/// Short confirmation interval to ensure text is stable and not mid-edit.
++const CONFIRM_DELAY: Duration = Duration::from_millis(160);
 +/// Maximum time an armed observer watches a single paste.
 +const OBSERVE_WINDOW: Duration = Duration::from_secs(15);
 +/// UIA provider connection/transaction timeout in milliseconds.
@@ -442,8 +445,40 @@ index 0000000..29fff07
 +                .and_then(|g| *g)
 +                .is_some_and(|at| now.saturating_duration_since(at) >= EDIT_SETTLE_DELAY);
 +            if enter || settled {
-+                if let Some(current) = read_focused_text_bounded()
-+                    && let Some(edited) = extract_edited(&current, &prefix, &suffix)
++                let seq_before = KEY_SEQ.load(Ordering::Acquire);
++                let Some(first) = read_focused_snapshot_bounded() else {
++                    break;
++                };
++                if first.composing {
++                    reset_settle_after_activity();
++                    continue;
++                }
++                match rx.recv_timeout(CONFIRM_DELAY) {
++                    Ok(newer) => {
++                        ARMED.store(false, Ordering::Release);
++                        return observe_one(newer, rx);
++                    }
++                    Err(RecvTimeoutError::Timeout) => {}
++                    Err(RecvTimeoutError::Disconnected) => break,
++                }
++                if foreground_hwnd() != req.hwnd {
++                    break;
++                }
++                let seq_after = KEY_SEQ.load(Ordering::Acquire);
++                let Some(second) = read_focused_snapshot_bounded() else {
++                    break;
++                };
++                if !snapshot_is_stable(
++                    &first.text,
++                    &second.text,
++                    second.composing,
++                    seq_before,
++                    seq_after,
++                ) {
++                    reset_settle_after_activity();
++                    continue;
++                }
++                if let Some(edited) = extract_edited(&second.text, &prefix, &suffix)
 +                    && is_valid_correction(&req.pasted_text, &edited)
 +                {
 +                    tracing::debug!(
@@ -479,21 +514,63 @@ index 0000000..29fff07
 +    hwnd as usize
 +}
 +
++struct FocusedSnapshot {
++    text: String,
++    composing: bool,
++}
++
++fn reset_settle_after_activity() {
++    ENTER_PRESSED.store(false, Ordering::Release);
++    if let Ok(mut guard) = LAST_KEY_AT.lock() {
++        *guard = Some(Instant::now());
++    }
++}
++
++/// Returns `true` when two snapshots agree, no IME composition is active, and
++/// no new keystrokes arrived during the confirmation window.
++fn snapshot_is_stable(
++    first: &str,
++    second: &str,
++    composing: bool,
++    seq_before: u64,
++    seq_after: u64,
++) -> bool {
++    !composing && first == second && seq_before == seq_after
++}
++
 +/// Reads the focused element's text through Windows UI Automation with a 200 ms
 +/// provider timeout. Returns `None` if unavailable or longer than `MAX_OBSERVED_CHARS`.
 +fn read_focused_text_bounded() -> Option<String> {
++    read_focused_snapshot_bounded().map(|snapshot| snapshot.text)
++}
++
++/// Reads the focused element's text and IME composition status through Windows
++/// UI Automation with a 200 ms provider timeout.
++fn read_focused_snapshot_bounded() -> Option<FocusedSnapshot> {
 +    // SAFETY: initializes COM on this thread (balanced by `CoUninitialize` below).
 +    let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 +    let should_uninit = com_hr.is_ok();
-+    let result = read_focused_text_inner();
++    let result = read_focused_snapshot_inner();
 +    if should_uninit {
 +        // SAFETY: paired with successful `CoInitializeEx` above.
 +        unsafe { CoUninitialize() };
 +    }
-+    result.filter(|s| s.chars().count() <= MAX_OBSERVED_CHARS)
++    result.filter(|s| s.text.chars().count() <= MAX_OBSERVED_CHARS)
 +}
 +
-+fn read_focused_text_inner() -> Option<String> {
++fn is_ime_composing(elem: &IUIAutomationElement) -> bool {
++    // SAFETY: queries TextEditPattern when the focused control supports it.
++    let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_TextEditPatternId) } else {
++        return false;
++    };
++    let Ok(edit_pat) = pat.cast::<IUIAutomationTextEditPattern>() else {
++        return false;
++    };
++    // SAFETY: returns Ok(range) only when an active IME composition is open.
++    unsafe { edit_pat.GetActiveComposition() }.is_ok()
++}
++
++fn read_focused_snapshot_inner() -> Option<FocusedSnapshot> {
 +    // SAFETY: creates the in-proc Windows UI Automation client object.
 +    let auto: IUIAutomation = unsafe {
 +        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
@@ -509,12 +586,16 @@ index 0000000..29fff07
 +    }
 +    // SAFETY: queries the currently focused UIA element.
 +    let elem = unsafe { auto.GetFocusedElement().ok()? };
++    let composing = is_ime_composing(&elem);
 +    // SAFETY: reads ValuePattern if supported by the focused control.
 +    if let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_ValuePatternId) }
 +        && let Ok(val) = pat.cast::<IUIAutomationValuePattern>()
 +        && let Ok(bstr) = unsafe { val.CurrentValue() }
 +    {
-+        return Some(bstr.to_string());
++        return Some(FocusedSnapshot {
++            text: bstr.to_string(),
++            composing,
++        });
 +    }
 +    // SAFETY: falls back to TextPattern (RichEdit / browsers / Word / VS Code).
 +    if let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_TextPatternId) }
@@ -522,7 +603,10 @@ index 0000000..29fff07
 +        && let Ok(range) = unsafe { text_pat.DocumentRange() }
 +        && let Ok(bstr) = unsafe { range.GetText(MAX_OBSERVED_CHARS as i32) }
 +    {
-+        return Some(bstr.to_string());
++        return Some(FocusedSnapshot {
++            text: bstr.to_string(),
++            composing,
++        });
 +    }
 +    None
 +}
@@ -616,6 +700,14 @@ index 0000000..29fff07
 +    fn identical_or_empty_edits_are_ignored() {
 +        assert!(!is_valid_correction("叭哥说", "叭哥说"));
 +        assert!(!is_valid_correction("叭哥说", "   "));
++    }
++
++    #[test]
++    fn snapshot_stability_blocks_composing_or_concurrent_edits() {
++        assert!(snapshot_is_stable("叭哥说", "叭哥说", false, 5, 5));
++        assert!(!snapshot_is_stable("叭哥说", "叭哥说", true, 5, 5));
++        assert!(!snapshot_is_stable("叭哥", "叭哥说", false, 5, 5));
++        assert!(!snapshot_is_stable("叭哥说", "叭哥说", false, 5, 6));
 +    }
 +}
 diff --git a/src/windows/input.rs b/src/windows/input.rs

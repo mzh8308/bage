@@ -25,10 +25,71 @@ index 4fe8be1..d1d2aa8 100644
          #[cfg(test)]
          if self.window.is_some() {
 diff --git a/src/audio/open.rs b/src/audio/open.rs
-index a09efa5..4a7b15e 100644
+index a09efa5..3d85314 100644
 --- a/src/audio/open.rs
 +++ b/src/audio/open.rs
-@@ -503,7 +503,7 @@ fn open_pinned_source(
+@@ -286,8 +286,51 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
+         return Ok(Opened::Input(input));
+     }
+     let host = cpal::default_host();
+-    let (devices, names) = input_devices_of(&host)?;
+     let (default, default_name) = default_input_of(&host).unzip();
++    let route = request.route(current_route());
++    #[cfg(target_os = "windows")]
++    if request.call_input.is_none()
++        && let Some((default_device, default_name_ref)) =
++            default.as_ref().zip(default_name.as_ref())
++        && default_satisfies_directly(
++            request.device_override.as_deref(),
++            request.selected_device.as_deref(),
++            default_name_ref,
++            transport(default_device),
++            route,
++        )
++    {
++        if request.keep.as_deref() == Some(default_name_ref.as_str()) {
++            return Ok(Opened::Unchanged {
++                selection: Selection::InUse,
++            });
++        }
++        match AudioInput::open_device(
++            default_device.clone(),
++            default_name_ref.clone(),
++            false,
++            request.renegotiate_rate,
++            request.voice_processing,
++            request.voice_processing_fallback,
++        ) {
++            Ok(mut input) => {
++                input.selection = Selection::InUse;
++                return Ok(Opened::Input(Box::new(input)));
++            }
++            Err(error)
++                if request.selected_device.is_none() || request.device_override.is_some() =>
++            {
++                return Err(error);
++            }
++            Err(error) => {
++                tracing::debug!(
++                    %error,
++                    "default fast-path open failed; falling back to full resolution"
++                );
++            }
++        }
++    }
++    let (devices, names) = input_devices_of(&host)?;
+     #[cfg(target_os = "linux")]
+     if request.call_input.is_none()
+         && let Some(opened) = crate::linux::airpods::open_if_wanted(
+@@ -306,7 +349,6 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
+         return opened;
+     }
+     let transports = devices.iter().map(transport).collect::<Vec<_>>();
+-    let route = request.route(current_route());
+     let resolve = |selected: Option<&str>| {
+         resolve_input(
+             request.device_override.as_deref(),
+@@ -503,7 +545,7 @@ fn open_pinned_source(
  
  /// Returns the resolved device's name when dictation's configured input
  /// lands on [`Transport::Bluetooth`], without opening any audio stream.
@@ -37,9 +98,36 @@ index a09efa5..4a7b15e 100644
  pub(super) fn resolved_bluetooth_device(
      device_override: Option<&str>,
      selected: Option<&str>,
-@@ -533,9 +533,9 @@ pub(super) fn resolved_bluetooth_device(
+@@ -532,10 +574,36 @@ pub(super) fn resolved_bluetooth_device(
+     }
  }
  
++/// Returns `true` when the system default input alone can satisfy the request
++/// without enumerating every input device (avoiding sleeping Bluetooth
++/// headsets or slow virtual endpoints stalling `input_devices_of`).
++#[cfg_attr(
++    not(any(target_os = "macos", target_os = "windows", test)),
++    allow(dead_code)
++)]
++pub(super) fn default_satisfies_directly(
++    device_override: Option<&str>,
++    selected: Option<&str>,
++    default_name: &str,
++    default_transport: Transport,
++    route: Route,
++) -> bool {
++    if crate::audio::hex_microphone::is_hex_virtual_device_name(default_name) {
++        return false;
++    }
++    if route.lid_closed && default_transport == Transport::BuiltIn {
++        return false;
++    }
++    match (device_override, selected) {
++        (Some(name), _) | (None, Some(name)) => name == default_name,
++        (None, None) => !(route.avoid_bluetooth && default_transport == Transport::Bluetooth),
++    }
++}
++
  /// When dictation's configured input resolves to a Bluetooth microphone,
 -/// returns its name without opening a CoreAudio stream so idle startup and
 +/// returns its name without opening an audio stream so idle startup and
@@ -49,6 +137,32 @@ index a09efa5..4a7b15e 100644
  pub(crate) fn bluetooth_idle_device(
      device_override: Option<&str>,
      selected_device: Option<&str>,
+@@ -544,8 +612,15 @@ pub(crate) fn bluetooth_idle_device(
+         return None;
+     }
+     let host = cpal::default_host();
+-    let (devices, names) = input_devices_of(&host).ok()?;
+     let default = default_input_of(&host);
++    let route = current_route();
++    if let Some((device, name)) = default.as_ref() {
++        let kind = transport(device);
++        if default_satisfies_directly(device_override, selected_device, name, kind, route) {
++            return (kind == Transport::Bluetooth).then(|| name.clone());
++        }
++    }
++    let (devices, names) = input_devices_of(&host).ok()?;
+     let transports = devices.iter().map(transport).collect::<Vec<_>>();
+     let default_info = default
+         .as_ref()
+@@ -556,7 +631,7 @@ pub(crate) fn bluetooth_idle_device(
+         &names,
+         default_info,
+         |index| transports[index],
+-        current_route(),
++        route,
+     )
+ }
+ 
 diff --git a/src/audio/recovering.rs b/src/audio/recovering.rs
 index 3410b09..0c2e8f9 100644
 --- a/src/audio/recovering.rs

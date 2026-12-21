@@ -1,0 +1,306 @@
+diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
+index c3450aa..439584c 100644
+--- a/src/desktop/i18n/netease_account.rs
++++ b/src/desktop/i18n/netease_account.rs
+@@ -31,6 +31,10 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+     ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", ["Słowa kluczowe w chmurze zsynchronizowane z kontem NetEase. Zarządzaj słowami dodanymi ręcznie i wykrytymi automatycznie.", "与网易账号同步的云端热词，支持管理手动添加与自动识别词条。", "NetEase アカウントと同期されたクラウドホットワード。手動追加と自動認識の両方を管理できます。", "Mit deinem NetEase-Konto synchronisierte Cloud-Hotwords. Verwalte manuell hinzugefügte und automatisch erkannte Wörter.", "Palabras clave en la nube sincronizadas con tu cuenta NetEase. Gestiona palabras manuales y detectadas automáticamente.", "Хмарні ключові слова, синхронізовані з вашим обліковим записом NetEase. Керуйте ручними та автоматично визначеними словами."]),
+     ("Auto-learn hot words", ["Automatyczne uczenie słów kluczowych", "自动学习热词", "ホットワード自動学習", "Hotwords automatisch lernen", "Aprendizaje automático de palabras clave", "Автоматичне вивчення гарячих слів"]),
+     ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", ["Śledzi ręczne poprawki tuż po wklejeniu dyktowania i automatycznie dodaje rozpoznane terminy do słownika w chmurze NetEase.", "听写粘贴后若手动修改错词，自动提取并添加到网易云端热词库。", "音声入力の貼り付け直後の手動修正を監視し、認識された語句を NetEase クラウド辞書に自動追加します。", "Beobachtet manuelle Korrekturen direkt nach dem Einfügen eines Diktats und fügt erkannte Begriffe automatisch deinem NetEase-Cloud-Wörterbuch hinzu.", "Supervisa ediciones manuales justo después de pegar un dictado y añade automáticamente los términos reconocidos a tu diccionario en la nube de NetEase.", "Відстежує ручні правки одразу після вставки диктування та автоматично додає розпізнані терміни до хмарного словника NetEase."]),
++    ("Smart polish", ["Inteligentne wygładzanie", "智能润色", "スマート推敲", "Intelligentes Glätten", "Pulido inteligente", "Розумне шліфування"]),
++    ("Use AI to refine grammar and remove filler words after dictation.", ["Używa AI do poprawy gramatyki i usuwania wtrąceń po dyktowaniu.", "听写后由大模型润色语病与口语词；关闭则直接输出原始语音转写。", "音声入力後に AI が文法を整え、フィラー語を取り除きます。", "Verwendet KI, um Grammatik zu verfeinern und Füllwörter nach dem Diktat zu entfernen.", "Usa IA para pulir la gramática y eliminar muletillas tras el dictado.", "Використовує ШІ для покращення граматики та видалення слів-паразитів після диктування."]),
++    ("Large floating pill", ["Duża pływająca pigułka", "放大悬浮条", "フローティングバーを拡大", "Große schwebende Leiste", "Barra flotante grande", "Велика плаваюча панель"]),
++    ("Use a larger floating dictation pill (1.28×).", ["Używa większej pływającej pigułki dyktowania (1,28×).", "将听写悬浮条放大至 1.28 倍，状态更醒目。", "音声入力のフローティングバーを 1.28 倍に拡大します。", "Verwendet eine größere schwebende Diktierleiste (1,28×).", "Usa una barra flotante de dictado más grande (1,28×).", "Використовувати більшу плаваючу панель диктування (1,28×)."]),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -63,6 +67,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+     ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "Mots-clés cloud synchronisés avec votre compte NetEase. Gérez les mots manuels et détectés automatiquement."),
+     ("Auto-learn hot words", "Apprentissage auto des mots-clés"),
+     ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Surveille les corrections manuelles après le collage d'une dictée et ajoute automatiquement les termes au dictionnaire cloud NetEase."),
++    ("Smart polish", "Retouche intelligente"),
++    ("Use AI to refine grammar and remove filler words after dictation.", "Utilise l'IA pour améliorer la grammaire et supprimer les tics de langage après la dictée."),
++    ("Large floating pill", "Grande barre flottante"),
++    ("Use a larger floating dictation pill (1.28×).", "Utiliser une barre flottante de dictée plus grande (1,28×)."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -95,6 +103,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+     ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "Palavras-chave na nuvem sincronizadas com sua conta NetEase. Gerencie palavras manuais e detectadas automaticamente."),
+     ("Auto-learn hot words", "Aprender palavras-chave automaticamente"),
+     ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Observa edições manuais logo após colar um ditado e adiciona automaticamente os termos ao dicionário na nuvem do NetEase."),
++    ("Smart polish", "Refinamento inteligente"),
++    ("Use AI to refine grammar and remove filler words after dictation.", "Usa IA para aprimorar a gramática e remover vícios de linguagem após o ditado."),
++    ("Large floating pill", "Barra flutuante grande"),
++    ("Use a larger floating dictation pill (1.28×).", "Usar uma barra flutuante de ditado maior (1,28×)."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -127,6 +139,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+     ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "Облачные ключевые слова, синхронизированные с аккаунтом NetEase. Управляйте ручными и автоматически распознанными словами."),
+     ("Auto-learn hot words", "Автообучение ключевым словам"),
+     ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Отслеживает ручные правки сразу после вставки диктовки и автоматически добавляет слова в облачный словарь NetEase."),
++    ("Smart polish", "Умная редактура"),
++    ("Use AI to refine grammar and remove filler words after dictation.", "Использует ИИ для исправления грамматики и удаления слов-паразитов после диктовки."),
++    ("Large floating pill", "Крупная плавающая панель"),
++    ("Use a larger floating dictation pill (1.28×).", "Увеличить плавающую панель диктовки (1,28×)."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -159,6 +175,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+     ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "A NetEase-fiókkal szinkronizált felhős kulcsszavak. Kezelje a kézi és az automatikusan felismert szavakat is."),
+     ("Auto-learn hot words", "Kulcsszavak automatikus tanulása"),
+     ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Figyeli a kézi javításokat a diktálás beillesztése után, és automatikusan hozzáadja a szavakat a NetEase felhőszótárhoz."),
++    ("Smart polish", "Intelligens csiszolás"),
++    ("Use AI to refine grammar and remove filler words after dictation.", "AI segítségével javítja a nyelvtant és eltávolítja a töltelékszavakat diktálás után."),
++    ("Large floating pill", "Nagy lebegő sáv"),
++    ("Use a larger floating dictation pill (1.28×).", "Nagyobb lebegő diktálási sáv használata (1,28×)."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -191,4 +211,8 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
+     ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "NetEase hesabınızla eşitlenen bulut anahtar kelimeleri. Hem manuel hem de otomatik algılanan kelimeleri yönetin."),
+     ("Auto-learn hot words", "Anahtar kelimeleri otomatik öğren"),
+     ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Dikte yapıştırıldıktan sonraki elle düzeltmeleri izler ve terimleri otomatik olarak NetEase bulut sözlüğüne ekler."),
++    ("Smart polish", "Akıllı düzenleme"),
++    ("Use AI to refine grammar and remove filler words after dictation.", "Dikteden sonra dil bilgisini düzeltmek ve dolgu kelimelerini kaldırmak için yapay zeka kullanır."),
++    ("Large floating pill", "Büyük yüzen çubuk"),
++    ("Use a larger floating dictation pill (1.28×).", "Daha büyük bir yüzen dikte çubuğu kullan (1,28×)."),
+ ];
+diff --git a/src/rune_hud.rs b/src/rune_hud.rs
+index a11895d..d3d99ef 100644
+--- a/src/rune_hud.rs
++++ b/src/rune_hud.rs
+@@ -93,11 +93,12 @@ fn set_live_text(spot: Spot) {
+ }
+ 
+ pub(super) fn plate_height() -> f32 {
+-    if crate::labs::classic_indicator() {
++    let base = if crate::labs::classic_indicator() {
+         classic::CAPSULE_HEIGHT
+     } else {
+         dot_scope::PLATE_HEIGHT
+-    }
++    };
++    base * crate::transcription::engine::netease::hud_scale()
+ }
+ 
+ /// How a listener reports to the HUD; sending never waits.
+@@ -1456,10 +1457,11 @@ impl Compositor<Hud> for HudCompositor {
+                 drop(clear_pass(f.encoder, f.target));
+                 return;
+             }
+-            let (Some(drawn), layout) = (hud.drawn.take(), hud.layout) else {
++            let (Some(drawn), mut layout) = (hud.drawn.take(), hud.layout) else {
+                 drop(clear_pass(f.encoder, f.target));
+                 return;
+             };
++            layout.fit *= crate::transcription::engine::netease::hud_scale();
+             // The frame clock a recording's HUD is judged by: see `reshow_due`, and
+             // the reference Windows' `poll` arms its timer from. `wall_dt` measures
+             // from `stepped_at`, which only a stepping frame sets.
+diff --git a/src/rune_hud/classic.rs b/src/rune_hud/classic.rs
+index 41feedd..c144fab 100644
+--- a/src/rune_hud/classic.rs
++++ b/src/rune_hud/classic.rs
+@@ -724,10 +724,11 @@ pub(super) fn render(compositor: &mut HudCompositor, f: &mut Frame<'_, Hud>, tar
+             drop(clear_pass(f.encoder, f.target));
+             return;
+         }
+-        let (Some(drawn), layout) = (drawn, hud.layout) else {
++        let (Some(drawn), mut layout) = (drawn, hud.layout) else {
+             drop(clear_pass(f.encoder, f.target));
+             return;
+         };
++        layout.fit *= crate::transcription::engine::netease::hud_scale();
+         #[cfg(target_os = "windows")]
+         {
+             hud.last_drawn = Some(now);
+diff --git a/src/rune_ui/general/netease_account.rs b/src/rune_ui/general/netease_account.rs
+index abe1d8d..7c7cd8f 100644
+--- a/src/rune_ui/general/netease_account.rs
++++ b/src/rune_ui/general/netease_account.rs
+@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Mutex, OnceLock};
+ 
+ use super::super::controls::{nested, setting_row};
+-use super::super::icons::{ERASER, MIC, PEN};
++use super::super::icons::{ERASER, MIC, PEN, PILL, SPARKLES};
+ use super::*;
+ use crate::transcription::engine::netease::{self, TargetLanguage};
+ 
+@@ -159,17 +159,45 @@ pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+     ))
+     .into();
+ 
+-    let quiet_row = icon_toggle_row(
++    vec![account_row, translate_row]
++}
++
++/// 音频 / 麦克风分区：小声拾音。
++pub(super) fn audio_rows(p: Paint) -> Vec<CardRow> {
++    vec![
++        icon_toggle_row(
++            p,
++            "netease-whisper-mode",
++            &MIC,
++            tr("Quiet pickup"),
++            Some(tr(
++                "Boost quiet speech and reduce background noise before recognition.",
++            )),
++            netease::whisper_mode(),
++            |ui: &mut Ui| {
++                netease::set_whisper_mode(!netease::whisper_mode());
++                if let Some(waker) = &ui.modes.waker {
++                    waker();
++                }
++            },
++        )
++        .into(),
++    ]
++}
++
++/// 听写 / 转写分区：智能润色与标点处理。
++pub(super) fn dictation_rows(p: Paint) -> Vec<CardRow> {
++    let smart_polish_row = icon_toggle_row(
+         p,
+-        "netease-whisper-mode",
+-        &MIC,
+-        tr("Quiet pickup"),
++        "netease-smart-polish",
++        &SPARKLES,
++        tr("Smart polish"),
+         Some(tr(
+-            "Boost quiet speech and reduce background noise before recognition.",
++            "Use AI to refine grammar and remove filler words after dictation.",
+         )),
+-        netease::whisper_mode(),
++        netease::smart_polish(),
+         |ui: &mut Ui| {
+-            netease::set_whisper_mode(!netease::whisper_mode());
++            netease::set_smart_polish(!netease::smart_polish());
+             if let Some(waker) = &ui.modes.waker {
+                 waker();
+             }
+@@ -210,9 +238,26 @@ pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+         },
+     )
+     .into();
++    vec![smart_polish_row, remove_period_row, punctuation_row]
++}
+ 
+-    let mut rows: Vec<CardRow> = vec![account_row, translate_row, quiet_row];
+-    rows.push(remove_period_row);
+-    rows.push(punctuation_row);
+-    rows
++/// 听写悬浮条分区：放大悬浮条（默认 / 大两档）。
++pub(super) fn hud_rows(p: Paint) -> Vec<CardRow> {
++    vec![
++        icon_toggle_row(
++            p,
++            "netease-large-hud",
++            &PILL,
++            tr("Large floating pill"),
++            Some(tr("Use a larger floating dictation pill (1.28×).")),
++            netease::large_hud(),
++            |ui: &mut Ui| {
++                netease::set_large_hud(!netease::large_hud());
++                if let Some(waker) = &ui.modes.waker {
++                    waker();
++                }
++            },
++        )
++        .into(),
++    ]
+ }
+diff --git a/src/rune_ui/general/page.rs b/src/rune_ui/general/page.rs
+index ab1314d..e80460b 100644
+--- a/src/rune_ui/general/page.rs
++++ b/src/rune_ui/general/page.rs
+@@ -19,9 +19,41 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+     content = content
+         .child(basics(ui, p, layer))
+         .child(crate::rune_ui::agent_card::section(ui, p));
++    let mut audio_rows = audio(ui, p, layer);
++    let mut dictation_rows = dictation(ui, p, layer);
++    if crate::transcription::engine::netease::ui_enabled() {
++        let row_key = |row: &CardRow| match row {
++            CardRow::Shown(el) => el.key_ref().unwrap_or(""),
++            CardRow::Folding { key, .. } => key,
++        };
++        if let Some(pos) = audio_rows
++            .iter()
++            .position(|row| row_key(row) == "avoid-bluetooth-microphone")
++        {
++            audio_rows.splice((pos + 1)..(pos + 1), netease_account::audio_rows(p));
++        } else {
++            audio_rows.extend(netease_account::audio_rows(p));
++        }
++        if let Some(pos) = dictation_rows
++            .iter()
++            .position(|row| row_key(row) == "indicator")
++        {
++            let text_rows = netease_account::dictation_rows(p);
++            let inserted = text_rows.len();
++            dictation_rows.splice(pos..pos, text_rows);
++            let after_indicator = pos + inserted + 1;
++            dictation_rows.splice(
++                after_indicator..after_indicator,
++                netease_account::hud_rows(p),
++            );
++        } else {
++            dictation_rows.extend(netease_account::dictation_rows(p));
++            dictation_rows.extend(netease_account::hud_rows(p));
++        }
++    }
+     for (key, title, rows) in [
+-        ("audio", tr("Audio"), audio(ui, p, layer)),
+-        ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
++        ("audio", tr("Audio"), audio_rows),
++        ("more-dictation", tr("Dictation"), dictation_rows),
+         ("output", tr("Pasting"), pasting(ui, p)),
+     ] {
+         if !rows.is_empty() {
+diff --git a/src/rune_ui/general/page_v2.rs b/src/rune_ui/general/page_v2.rs
+index 413c8fd..c2a92a4 100644
+--- a/src/rune_ui/general/page_v2.rs
++++ b/src/rune_ui/general/page_v2.rs
+@@ -47,6 +47,7 @@ const GROUPS: &[(&str, &[&str])] = &[
+             "dictation-mic",
+             "airpods",
+             "avoid-bluetooth-microphone",
++            "netease-whisper-mode",
+             "microphone-mode",
+         ],
+     ),
+@@ -60,6 +61,11 @@ const GROUPS: &[(&str, &[&str])] = &[
+             "your-languages",
+             "transcription",
+             "speech-engine",
++            "netease-account",
++            "netease-target-language",
++            "netease-smart-polish",
++            "netease-remove-trailing-period",
++            "netease-punctuation-to-space",
+             "input-source",
+         ],
+     ),
+@@ -71,6 +77,7 @@ const GROUPS: &[(&str, &[&str])] = &[
+         "while-dictating",
+         &[
+             "indicator",
++            "netease-large-hud",
+             "sound-set",
+             "while-dictating",
+             "recording-duck-volume",
+@@ -158,6 +165,11 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+     let mut all: Vec<CardRow> = basics_rows(ui, p, layer);
+     all.extend(audio(ui, p, layer));
+     all.extend(dictation(ui, p, layer));
++    if crate::transcription::engine::netease::ui_enabled() {
++        all.extend(netease_account::audio_rows(p));
++        all.extend(netease_account::dictation_rows(p));
++        all.extend(netease_account::hud_rows(p));
++    }
+     all.extend(pasting(ui, p));
+     all.extend(page::history_rows(ui, p, layer));
+     all.extend(application(ui, p, layer));

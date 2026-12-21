@@ -1,16 +1,32 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2b4dbe0..1750b3a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -226,7 +226,7 @@ windows-sys = { version = "0.61.2", features = [
+   "Win32_UI_Shell",
+   "Win32_UI_WindowsAndMessaging",
+ ] }
+-windows = { version = "0.62.2", features = ["Media_Control", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility"] }
++windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Media_Control", "UI_Notifications", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility"] }
+ windows-core = "0.62.2"
+ windows-future = "0.3.2"
+ 
 diff --git a/src/audio.rs b/src/audio.rs
-index 397854e..af02267 100644
+index 397854e..30e5bc5 100644
 --- a/src/audio.rs
 +++ b/src/audio.rs
-@@ -62,7 +62,7 @@ pub use devices::{InputDevices, input_devices};
+@@ -62,8 +62,10 @@ pub use devices::{InputDevices, input_devices};
  /// listeners read it; macOS has no such reopen).
  #[cfg(any(target_os = "linux", target_os = "windows"))]
  pub(crate) use interruption::capture_idle;
 -#[cfg(target_os = "macos")]
 +#[cfg(any(target_os = "macos", target_os = "windows"))]
  pub(crate) use open::bluetooth_idle_device;
++#[cfg(target_os = "windows")]
++pub(crate) use open::resolved_idle_input_device;
  #[cfg(target_os = "macos")]
  pub use open::open_dictation_input;
+ pub use open::open_meeting_input;
 diff --git a/src/audio/linger.rs b/src/audio/linger.rs
 index 4fe8be1..d1d2aa8 100644
 --- a/src/audio/linger.rs
@@ -25,7 +41,7 @@ index 4fe8be1..d1d2aa8 100644
          #[cfg(test)]
          if self.window.is_some() {
 diff --git a/src/audio/open.rs b/src/audio/open.rs
-index a09efa5..3d85314 100644
+index a09efa5..ad8f8fe 100644
 --- a/src/audio/open.rs
 +++ b/src/audio/open.rs
 @@ -286,8 +286,51 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
@@ -89,19 +105,25 @@ index a09efa5..3d85314 100644
      let resolve = |selected: Option<&str>| {
          resolve_input(
              request.device_override.as_deref(),
-@@ -503,7 +545,7 @@ fn open_pinned_source(
+@@ -503,7 +545,8 @@ fn open_pinned_source(
  
  /// Returns the resolved device's name when dictation's configured input
  /// lands on [`Transport::Bluetooth`], without opening any audio stream.
 -#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 +#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
++#[cfg(test)]
  pub(super) fn resolved_bluetooth_device(
      device_override: Option<&str>,
      selected: Option<&str>,
-@@ -532,10 +574,36 @@ pub(super) fn resolved_bluetooth_device(
+@@ -532,32 +575,85 @@ pub(super) fn resolved_bluetooth_device(
      }
  }
  
+-/// When dictation's configured input resolves to a Bluetooth microphone,
+-/// returns its name without opening a CoreAudio stream so idle startup and
+-/// selection checks never flip a headset into call audio.
+-#[cfg(target_os = "macos")]
+-pub(crate) fn bluetooth_idle_device(
 +/// Returns `true` when the system default input alone can satisfy the request
 +/// without enumerating every input device (avoiding sleeping Bluetooth
 +/// headsets or slow virtual endpoints stalling `input_devices_of`).
@@ -128,16 +150,15 @@ index a09efa5..3d85314 100644
 +    }
 +}
 +
- /// When dictation's configured input resolves to a Bluetooth microphone,
--/// returns its name without opening a CoreAudio stream so idle startup and
-+/// returns its name without opening an audio stream so idle startup and
- /// selection checks never flip a headset into call audio.
--#[cfg(target_os = "macos")]
++/// Resolves the input device that dictation would open right now without
++/// opening an audio stream, returning `(device_name, is_bluetooth)`.
 +#[cfg(any(target_os = "macos", target_os = "windows"))]
- pub(crate) fn bluetooth_idle_device(
++pub(crate) fn resolved_idle_input_device(
      device_override: Option<&str>,
      selected_device: Option<&str>,
-@@ -544,8 +612,15 @@ pub(crate) fn bluetooth_idle_device(
+-) -> Option<String> {
++) -> Option<(String, bool)> {
+     if fixture::path().is_some() {
          return None;
      }
      let host = cpal::default_host();
@@ -147,24 +168,51 @@ index a09efa5..3d85314 100644
 +    if let Some((device, name)) = default.as_ref() {
 +        let kind = transport(device);
 +        if default_satisfies_directly(device_override, selected_device, name, kind, route) {
-+            return (kind == Transport::Bluetooth).then(|| name.clone());
++            return Some((name.clone(), kind == Transport::Bluetooth));
 +        }
 +    }
 +    let (devices, names) = input_devices_of(&host).ok()?;
      let transports = devices.iter().map(transport).collect::<Vec<_>>();
      let default_info = default
          .as_ref()
-@@ -556,7 +631,7 @@ pub(crate) fn bluetooth_idle_device(
+         .map(|(device, name)| (name.as_str(), transport(device)));
+-    resolved_bluetooth_device(
++    let default_name = default_info.map(|(name, _)| name);
++    let plan = resolve_input(
+         device_override,
+         selected_device,
          &names,
-         default_info,
+-        default_info,
++        default_name,
          |index| transports[index],
 -        current_route(),
 +        route,
      )
++    .ok()?;
++    match plan.target {
++        InputTarget::Named(index) | InputTarget::StandIn(index) => {
++            Some((names[index].clone(), transports[index] == Transport::Bluetooth))
++        }
++        InputTarget::SystemDefault => default_info
++            .map(|(name, kind)| (name.to_owned(), kind == Transport::Bluetooth)),
++    }
++}
++
++/// When dictation's configured input resolves to a Bluetooth microphone,
++/// returns its name without opening an audio stream so idle startup and
++/// selection checks never flip a headset into call audio.
++#[cfg(any(target_os = "macos", target_os = "windows"))]
++pub(crate) fn bluetooth_idle_device(
++    device_override: Option<&str>,
++    selected_device: Option<&str>,
++) -> Option<String> {
++    resolved_idle_input_device(device_override, selected_device)
++        .and_then(|(name, is_bt)| is_bt.then_some(name))
  }
  
+ /// Opens `device` alone, or fails: never the system default or another
 diff --git a/src/audio/recovering.rs b/src/audio/recovering.rs
-index 3410b09..0c2e8f9 100644
+index f7ef0ba..7c6ca67 100644
 --- a/src/audio/recovering.rs
 +++ b/src/audio/recovering.rs
 @@ -200,7 +200,7 @@ pub struct RecoveringAudioInput {
@@ -399,193 +447,8 @@ index c810f18..301c791 100644
  pub(crate) mod context;
  pub(crate) mod dictation;
  pub(crate) mod full_screen;
-diff --git a/src/windows/bluetooth_notify.rs b/src/windows/bluetooth_notify.rs
-new file mode 100644
-index 0000000..838530e
---- /dev/null
-+++ b/src/windows/bluetooth_notify.rs
-@@ -0,0 +1,179 @@
-+//! Windows system notification when Hex switches to a Bluetooth microphone.
-+//!
-+//! Uses a temporary hidden `HWND_MESSAGE` window and `Shell_NotifyIconW`
-+//! (`NIF_INFO | NIIF_NOSOUND`) on a dedicated worker thread so the dictation
-+//! loop never blocks and no sound effect races Bluetooth HFP transitions.
-+
-+use std::sync::mpsc::{self, SyncSender};
-+use std::sync::{Mutex, OnceLock};
-+use std::time::{Duration, Instant};
-+
-+use windows_sys::Win32::UI::Shell::{
-+    NIF_INFO, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-+    Shell_NotifyIconW,
-+};
-+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
-+
-+/// Suppress identical notifications for the same Bluetooth device within this
-+/// window (e.g. rapid consecutive dictations or route flickers).
-+const DEBOUNCE_WINDOW: Duration = Duration::from_secs(30);
-+/// Keep the temporary tray icon alive briefly so Windows Explorer displays the
-+/// toast/balloon, then delete it so no extra tray icon remains.
-+const DISPLAY_LIFETIME: Duration = Duration::from_secs(6);
-+const NOTIFY_ICON_ID: u32 = 0x4845_5842;
-+
-+/// Non-blocking: schedules a silent Windows notification informing the user
-+/// that Hex is now using the Bluetooth microphone `device_name`.
-+pub(crate) fn notify_bluetooth_microphone(device_name: &str) {
-+    let trimmed = device_name.trim();
-+    if trimmed.is_empty() {
-+        return;
-+    }
-+    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
-+    {
-+        let mut guard = LAST.lock().unwrap_or_else(|error| error.into_inner());
-+        let now = Instant::now();
-+        if let Some((last_name, last_at)) = guard.as_ref()
-+            && last_name == trimmed
-+            && now.saturating_duration_since(*last_at) < DEBOUNCE_WINDOW
-+        {
-+            return;
-+        }
-+        *guard = Some((trimmed.to_owned(), now));
-+    }
-+
-+    static WORKER: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
-+    let Some(sender) = WORKER
-+        .get_or_init(|| {
-+            let (tx, rx) = mpsc::sync_channel::<String>(2);
-+            std::thread::Builder::new()
-+                .name("hex-bt-notify".into())
-+                .spawn(move || run_worker(rx))
-+                .ok()?;
-+            Some(tx)
-+        })
-+        .as_ref()
-+    else {
-+        return;
-+    };
-+    let _ = sender.try_send(trimmed.to_owned());
-+}
-+
-+fn run_worker(rx: mpsc::Receiver<String>) {
-+    let class_name: [u16; 7] = [
-+        b'S' as u16,
-+        b'T' as u16,
-+        b'A' as u16,
-+        b'T' as u16,
-+        b'I' as u16,
-+        b'C' as u16,
-+        0,
-+    ];
-+    // SAFETY: Built-in "STATIC" message-only window with null optional handles.
-+    let hwnd = unsafe {
-+        CreateWindowExW(
-+            0,
-+            class_name.as_ptr(),
-+            std::ptr::null(),
-+            0,
-+            0,
-+            0,
-+            0,
-+            0,
-+            HWND_MESSAGE,
-+            std::ptr::null_mut(),
-+            std::ptr::null_mut(),
-+            std::ptr::null(),
-+        )
-+    };
-+    if hwnd.is_null() {
-+        tracing::warn!("could not create message window for Bluetooth notification");
-+        return;
-+    }
-+
-+    let mut active_icon: Option<NOTIFYICONDATAW> = None;
-+    loop {
-+        let next = if active_icon.is_some() {
-+            match rx.recv_timeout(DISPLAY_LIFETIME) {
-+                Ok(name) => Some(name),
-+                Err(mpsc::RecvTimeoutError::Timeout) => {
-+                    if let Some(nid) = active_icon.take() {
-+                        // SAFETY: `nid` was previously added with `NIM_ADD`.
-+                        unsafe {
-+                            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-+                        }
-+                    }
-+                    continue;
-+                }
-+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
-+            }
-+        } else {
-+            rx.recv().ok()
-+        };
-+
-+        let Some(device_name) = next else {
-+            break;
-+        };
-+
-+        if let Some(nid) = active_icon.take() {
-+            // SAFETY: `nid` was previously added with `NIM_ADD`.
-+            unsafe {
-+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-+            }
-+        }
-+
-+        // SAFETY: `NOTIFYICONDATAW` is a plain Win32 C struct; zeroed is valid.
-+        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-+        nid.hWnd = hwnd;
-+        nid.uID = NOTIFY_ICON_ID;
-+        nid.uFlags = NIF_INFO | NIF_TIP;
-+        nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-+        write_utf16_nul(&mut nid.szTip, "Hex 蓝牙麦克风");
-+        write_utf16_nul(&mut nid.szInfoTitle, "已切换至蓝牙麦克风");
-+        let body = format!(
-+            "当前麦克风：{device_name}（已启用蓝牙防卡顿模式，空闲自动释放以保护音质）"
-+        );
-+        write_utf16_nul(&mut nid.szInfo, &body);
-+
-+        // SAFETY: `nid` is fully initialized with valid `cbSize` and NUL-terminated UTF-16 buffers.
-+        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
-+        if added != 0 {
-+            active_icon = Some(nid);
-+        } else {
-+            tracing::debug!(device = %device_name, "Shell_NotifyIconW failed for Bluetooth notification");
-+        }
-+    }
-+
-+    if let Some(nid) = active_icon.take() {
-+        // SAFETY: `nid` was previously added with `NIM_ADD`.
-+        unsafe {
-+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-+        }
-+    }
-+    // SAFETY: `hwnd` was created by `CreateWindowExW` on this thread.
-+    unsafe {
-+        let _ = DestroyWindow(hwnd);
-+    }
-+}
-+
-+fn write_utf16_nul<const N: usize>(dst: &mut [u16; N], text: &str) {
-+    dst.fill(0);
-+    let max_units = N.saturating_sub(1);
-+    for (slot, unit) in dst.iter_mut().take(max_units).zip(text.encode_utf16()) {
-+        *slot = unit;
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn write_utf16_nul_truncates_safely_with_terminator() {
-+        let mut buf = [1_u16; 6];
-+        write_utf16_nul(&mut buf, "abcdefg");
-+        assert_eq!(buf[5], 0);
-+        assert_eq!(String::from_utf16_lossy(&buf[..5]), "abcde");
-+    }
-+}
 diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
-index 14a71c2..aacf527 100644
+index 14a71c2..da277bc 100644
 --- a/src/windows/dictation.rs
 +++ b/src/windows/dictation.rs
 @@ -45,6 +45,59 @@ const STREAM_WAIT: Duration = Duration::from_millis(50);
@@ -688,6 +551,7 @@ index 14a71c2..aacf527 100644
 -    let mut audio_ready = !release_while_idle;
 +    let mut captured_through = CaptureInstant::ZERO;
 +    let mut audio_ready = false;
++    let mut quiet_meter = crate::transcription::engine::netease::QuietPickup::default();
      let mut device_label = if input.is_open() {
          input.device_name().to_string()
 +    } else if let Some(name) = bt_idle_name {
@@ -695,9 +559,8 @@ index 14a71c2..aacf527 100644
      } else {
          device.clone().unwrap_or_else(|| "System default".into())
      };
-+    if input.is_bluetooth() {
-+        crate::windows::bluetooth_notify::notify_bluetooth_microphone(&device_label);
-+    }
++    crate::windows::bluetooth_notify::record_initial_microphone(&device_label);
++    crate::transcription::engine::netease::set_active_input_bluetooth(input.is_bluetooth());
 +    let mut last_route_generation = crate::audio::input_route_generation();
      let mut phase = CapturePhase::default();
      let mut recording_ocr: Option<crate::dictation::ocr_capture::OcrCapture> = None;
@@ -749,7 +612,7 @@ index 14a71c2..aacf527 100644
      }
  
      // The window in front when the loop last looked: switching windows ends
-@@ -464,27 +536,33 @@ pub fn run(
+@@ -464,27 +536,37 @@ pub fn run(
                  || next_config.release_microphone_while_idle != release_while_idle
              {
                  drop(input);
@@ -781,14 +644,18 @@ index 14a71c2..aacf527 100644
                  } else {
                      device.clone().unwrap_or_else(|| "System default".into())
                  };
-+                if input.is_bluetooth() {
-+                    crate::windows::bluetooth_notify::notify_bluetooth_microphone(&device_label);
-+                }
++                crate::windows::bluetooth_notify::notify_microphone_switch(
++                    &device_label,
++                    input.is_bluetooth(),
++                );
++                crate::transcription::engine::netease::set_active_input_bluetooth(
++                    input.is_bluetooth(),
++                );
 +                last_route_generation = crate::audio::input_route_generation();
                  emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
              }
              if !crate::transcription::engine::netease::enabled() {
-@@ -771,9 +849,12 @@ pub fn run(
+@@ -771,10 +853,17 @@ pub fn run(
                          if input.is_recovering() || input.is_stalled() {
                              input.retry_now();
                          }
@@ -801,9 +668,14 @@ index 14a71c2..aacf527 100644
                          input.request_open();
 -                        crate::feedback::prepare();
                      }
++                    crate::transcription::engine::netease::set_active_input_bluetooth(
++                        input.is_bluetooth(),
++                    );
++                    quiet_meter = crate::transcription::engine::netease::QuietPickup::default();
                      if let Some(indicator) = &indicator {
                          indicator.send(crate::rune_hud::HudEvent::Started);
-@@ -788,6 +869,7 @@ pub fn run(
+                     }
+@@ -788,6 +877,7 @@ pub fn run(
                      // Released before the opening microphone produced audio:
                      // nothing was captured, so treat it as a discard.
                      phase.take_pending();
@@ -811,7 +683,7 @@ index 14a71c2..aacf527 100644
                      recording_ocr = None;
                      audio_suppressor.restore();
                      release_microphone!();
-@@ -991,6 +1073,31 @@ pub fn run(
+@@ -991,6 +1081,34 @@ pub fn run(
          ));
          let idle =
              phase.is_idle() && !service.is_active() && pending == 0 && !timeline.wants_audio();
@@ -825,11 +697,14 @@ index 14a71c2..aacf527 100644
 +                    } else {
 +                        (device.as_deref(), None)
 +                    };
-+                    if let Some(bt_name) =
-+                        crate::audio::bluetooth_idle_device(override_name, selected_name)
++                    if let Some((active_name, is_bt)) =
++                        crate::audio::resolved_idle_input_device(override_name, selected_name)
 +                    {
-+                        device_label = bt_name.clone();
-+                        crate::windows::bluetooth_notify::notify_bluetooth_microphone(&bt_name);
++                        device_label = active_name.clone();
++                        crate::windows::bluetooth_notify::notify_microphone_switch(
++                            &active_name,
++                            is_bt,
++                        );
 +                        emit_current_state(
 +                            &mut events,
 +                            phase.is_recording(),
@@ -843,7 +718,7 @@ index 14a71c2..aacf527 100644
          // A released microphone delivers nothing: wait for the next shortcut
          // event, which is taken at once, instead of sleeping 5 ms at a time.
          if idle && !input.is_active() {
-@@ -1036,11 +1143,15 @@ pub fn run(
+@@ -1036,11 +1154,15 @@ pub fn run(
                  // opened or is one the press distrusted (a stalled stream the
                  // loop had not read yet). The chunk anchors it with no
                  // pre-roll: audio from before it may be from another stream.
@@ -861,13 +736,35 @@ index 14a71c2..aacf527 100644
                          audio_suppressor.suppress();
                      }
                      emit_state(&mut events, VoiceState::Dictating, &device_label)?;
-@@ -1237,15 +1348,21 @@ pub fn run(
+@@ -1067,7 +1189,7 @@ pub fn run(
+                 }
+                 if service_recording.is_some() {
+                     if let Some(indicator) = &indicator {
+-                        indicator.meter(&samples);
++                        meter_indicator(indicator, &samples, &mut quiet_meter);
+                     }
+                     service.audio(&samples, Instant::now());
+                     // A client's dictation counts at once, so it streams at
+@@ -1079,7 +1201,7 @@ pub fn run(
+                 }
+                 if let Some(active) = phase.recording_mut() {
+                     if let Some(indicator) = &indicator {
+-                        indicator.meter(&samples);
++                        meter_indicator(indicator, &samples, &mut quiet_meter);
+                     }
+                     if capture.become_intentional(captured_through) && !active.feedback_started {
+                         if !active.start_tone_played {
+@@ -1237,15 +1359,25 @@ pub fn run(
                  capture = DictationCapture::new(input.sample_rate());
                  audio_ready = false;
                  device_label = input.device_name().to_string();
-+                if input.is_bluetooth() {
-+                    crate::windows::bluetooth_notify::notify_bluetooth_microphone(&device_label);
-+                }
++                crate::windows::bluetooth_notify::notify_microphone_switch(
++                    &device_label,
++                    input.is_bluetooth(),
++                );
++                crate::transcription::engine::netease::set_active_input_bluetooth(
++                    input.is_bluetooth(),
++                );
                  // A press waiting for the reopen is still dictating.
                  emit_current_state(&mut events, phase.is_dictating(), pending, &device_label)?;
              }
@@ -887,7 +784,7 @@ index 14a71c2..aacf527 100644
                  if phase.take_pending() {
                      hotkey.command_capture(None);
                  }
-@@ -1293,47 +1410,35 @@ pub fn run(
+@@ -1293,47 +1425,35 @@ pub fn run(
      Ok(())
  }
  
@@ -957,6 +854,29 @@ index 14a71c2..aacf527 100644
  }
  
  fn resolve_device_name(query: &str) -> Result<String> {
+@@ -1472,3 +1592,22 @@ impl Drop for IndicatorGuard {
+         }
+     }
+ }
++
++fn meter_indicator(
++    indicator: &crate::rune_hud::HudSender,
++    samples: &[f32],
++    quiet_meter: &mut crate::transcription::engine::netease::QuietPickup,
++) {
++    if crate::transcription::engine::netease::enabled()
++        && crate::transcription::engine::netease::whisper_active()
++    {
++        if let Some((average, peak)) = quiet_meter.meter(samples) {
++            indicator.send(crate::dictation::indicator::DictationIndicatorEvent::Meter {
++                average,
++                peak,
++            });
++        }
++    } else {
++        indicator.meter(samples);
++    }
++}
 diff --git a/src/windows/dictation/phase.rs b/src/windows/dictation/phase.rs
 index d8e1e4b..5cf9683 100644
 --- a/src/windows/dictation/phase.rs

@@ -31,10 +31,11 @@ const CUT_WINDOW: usize = 2 * 16_000;
 pub(crate) use bageshuo_rs::api::client::TargetLanguage;
 pub(crate) use service::{
     NeteaseStream, account_label, apply_punctuation_preferences, arm_mode, clear_mode, enabled,
-    ensure_login, hot_words, punctuation_to_space, remove_trailing_period,
-    set_punctuation_to_space, set_remove_trailing_period, set_target_language, set_whisper_mode,
-    submit_correction, switch_account, take_last_generation, target_language, target_languages,
-    transcribe_whole, whisper_mode,
+    ensure_login, hot_words, hud_scale, large_hud, punctuation_to_space, remove_trailing_period,
+    set_active_input_bluetooth, set_large_hud, set_punctuation_to_space,
+    set_remove_trailing_period, set_smart_polish, set_target_language, set_whisper_mode,
+    smart_polish, submit_correction, switch_account, take_last_generation, target_language,
+    target_languages, transcribe_whole, whisper_active, whisper_mode,
 };
 
 /// 小声拾音（`whisperMode`）的客户端音频处理：连续一阶去直流 + 时间常数 AGC + 逐采样斜坡平滑。
@@ -67,17 +68,21 @@ impl QuietPickup {
     const SAMPLE_RATE: f32 = 16_000.0;
     /// 一阶去直流系数（16 kHz 下截止约 12.7 Hz）。
     const DC_POLE: f32 = 0.995;
-    /// 目标 RMS（约 -21.9 dBFS），兼顾云端 ASR 清晰度与浮窗声波跳动幅度。
-    const TARGET_RMS: f32 = 0.08;
+    /// 目标 RMS（约 -23.7 dBFS），只把真正偏小的人声抬到清晰区，避免过度放大。
+    const TARGET_RMS: f32 = 0.065;
     /// 纯设备静音底噪（约 -68 dBFS），低于此值不触发快降，避免字间抽风。
     const SILENCE_FLOOR: f32 = 0.0004;
     /// 轻声人声拐点（约 -55 dBFS），其间平滑过渡到完整 AGC。
     const SPEECH_KNEE: f32 = 0.0018;
+    /// 正常音量过渡起点（约 -32 dBFS）：高于此值逐步把目标增益收回到 1x。
+    const NORMAL_SPEECH_KNEE: f32 = 0.025;
+    /// 正常说话音量阈值（约 -28 dBFS）：达到此音量即保持 1x 原音直通，不破坏音色与齿音。
+    const NORMAL_SPEECH_FLOOR: f32 = 0.04;
     const MAX_GAIN: f32 = 12.0;
     /// 单帧线性峰值上限，保证不触发削波或非线性谐波失真。
     const PEAK_CEILING: f32 = 0.75;
-    /// 轻声抬升时间常数（秒）。
-    const TAU_UP_SEC: f32 = 0.200;
+    /// 轻声抬升时间常数（秒），放缓起音避免把句首擦音（如 sh）拉成塞擦瞬态（如 zh）。
+    const TAU_UP_SEC: f32 = 0.260;
     /// 人声变大回落时间常数（秒），开口瞬间压住防过载。
     const TAU_DOWN_SPEECH_SEC: f32 = 0.025;
     /// 纯静音慢回落时间常数（秒），避免句间停顿把增益砸回 1x。
@@ -92,8 +97,15 @@ impl QuietPickup {
                 let t = (rms - Self::SILENCE_FLOOR) / (Self::SPEECH_KNEE - Self::SILENCE_FLOOR);
                 let full = (Self::TARGET_RMS / Self::SPEECH_KNEE).clamp(1.0, Self::MAX_GAIN);
                 1.0 + (full - 1.0) * t
-            } else {
+            } else if rms < Self::NORMAL_SPEECH_KNEE {
                 (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN)
+            } else if rms < Self::NORMAL_SPEECH_FLOOR {
+                let t = (rms - Self::NORMAL_SPEECH_KNEE)
+                    / (Self::NORMAL_SPEECH_FLOOR - Self::NORMAL_SPEECH_KNEE);
+                let full = (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN);
+                1.0 + (full - 1.0) * (1.0 - t)
+            } else {
+                1.0
             };
             let tau = if target > self.gain {
                 Self::TAU_UP_SEC
@@ -566,14 +578,69 @@ mod service {
         })
     }
 
-    /// 小声拾音：识别前先放大小声说话；内存缓存避免每帧读盘。默认关。
+    static ACTIVE_INPUT_IS_BLUETOOTH: AtomicBool = AtomicBool::new(false);
+    static LARGE_HUD: OnceLock<AtomicBool> = OnceLock::new();
+
+    fn large_hud_cell() -> &'static AtomicBool {
+        LARGE_HUD.get_or_init(|| {
+            AtomicBool::new(bool_at(&saved_settings(), &["settings", "largeHud"]).unwrap_or(false))
+        })
+    }
+
+    /// 记录当前激活的输入麦克风是否为蓝牙 HFP 设备。
+    /// 蓝牙耳机自带硬件 AGC + 窄带 mSBC 压缩，再叠客户端小声拾音反而会放大压缩伪影。
+    pub(crate) fn set_active_input_bluetooth(is_bluetooth: bool) {
+        ACTIVE_INPUT_IS_BLUETOOTH.store(is_bluetooth, Ordering::Relaxed);
+    }
+
+    /// 小声拾音设置开关（用户偏好）；内存缓存避免每帧读盘。默认关。
     pub(crate) fn whisper_mode() -> bool {
         whisper_mode_cell().load(Ordering::Relaxed)
+    }
+
+    /// 当前录音是否真正启用小声拾音增益：用户开启且当前非蓝牙 HFP 麦克风时生效。
+    pub(crate) fn whisper_active() -> bool {
+        whisper_mode() && !ACTIVE_INPUT_IS_BLUETOOTH.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_whisper_mode(on: bool) {
         whisper_mode_cell().store(on, Ordering::Relaxed);
         write_setting_bool("whisperMode", on);
+    }
+
+    static SMART_POLISH: OnceLock<AtomicBool> = OnceLock::new();
+
+    fn smart_polish_cell() -> &'static AtomicBool {
+        SMART_POLISH.get_or_init(|| {
+            AtomicBool::new(
+                bool_at(&saved_settings(), &["settings", "smartPolish"]).unwrap_or(true),
+            )
+        })
+    }
+
+    /// 智能润色：口述时是否使用大模型润色结果；关闭则直接保留原始语音转写。默认开。
+    pub(crate) fn smart_polish() -> bool {
+        smart_polish_cell().load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_smart_polish(on: bool) {
+        smart_polish_cell().store(on, Ordering::Relaxed);
+        write_setting_bool("smartPolish", on);
+    }
+
+    /// 放大听写悬浮条（两档：默认 1.0x / 放大 1.28x）；内存缓存避免每帧读盘。默认关。
+    pub(crate) fn large_hud() -> bool {
+        large_hud_cell().load(Ordering::Relaxed)
+    }
+
+    /// 听写悬浮条缩放倍率（默认 1.0x，开启「放大悬浮条」后为 1.28x）。
+    pub(crate) fn hud_scale() -> f32 {
+        if large_hud() { 1.28 } else { 1.0 }
+    }
+
+    pub(crate) fn set_large_hud(on: bool) {
+        large_hud_cell().store(on, Ordering::Relaxed);
+        write_setting_bool("largeHud", on);
     }
 
     /// 去掉听写末尾的句号（保留问号、感叹号和省略号）；默认关。
@@ -1380,7 +1447,11 @@ mod service {
         }
     }
 
-    fn terminal(event: ServerEvent, transcript: &mut String) -> Option<Outcome<String>> {
+    fn terminal(
+        event: ServerEvent,
+        transcript: &mut String,
+        use_polish: bool,
+    ) -> Option<Outcome<String>> {
         match event {
             ServerEvent::HotWordSuggestions {
                 correction_id,
@@ -1395,14 +1466,18 @@ mod service {
                 *transcript = text;
                 None
             }
-            // 润色结果就是要贴出去的文字；没有就用原始识别。
+            // 开启润色（或翻译/问答模式）时优先贴大模型结果；关闭润色时优先贴原始语音转写。
             ServerEvent::GenerationCompleted {
                 result_text,
                 generation_id,
                 operation,
                 ..
             } => {
-                let text = usable(&result_text, transcript);
+                let text = if use_polish {
+                    usable(&result_text, transcript)
+                } else {
+                    usable(transcript, &result_text)
+                };
                 if !generation_id.is_empty() && !text.is_empty() {
                     *LAST_GENERATION
                         .lock()
@@ -1517,6 +1592,7 @@ mod service {
         let mut heartbeat =
             tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let use_polish = !matches!(mode, super::Mode::Polish) || smart_polish();
         let mut transcript = String::new();
         let mut deadline: Option<tokio::time::Instant> = None;
         let mut cancelled = false;
@@ -1566,7 +1642,7 @@ mod service {
                             shared.set_partial(full_text);
                             None
                         }
-                        Some(event) => terminal(event, &mut transcript),
+                        Some(event) => terminal(event, &mut transcript, use_polish),
                         None => Some(raw_or(&transcript, || "语音服务连接中断，请重试".into())),
                     }
                 }
@@ -1654,7 +1730,11 @@ mod service {
     }
 
     /// 按票据允许的领先量把一段音频发完，然后等服务端终态。
-    async fn send(session: &mut RealtimeSession, piece: &[f32]) -> Outcome<String> {
+    async fn send(
+        session: &mut RealtimeSession,
+        piece: &[f32],
+        use_polish: bool,
+    ) -> Outcome<String> {
         let mut pcm = PcmFrames::default();
         pcm.extend(piece);
         let mut frames = pcm.take_frames();
@@ -1682,7 +1762,7 @@ mod service {
         loop {
             match tokio::time::timeout_at(deadline, session.next_event()).await {
                 Ok(Ok(Some(event))) => {
-                    if let Some(result) = terminal(event, &mut transcript) {
+                    if let Some(result) = terminal(event, &mut transcript, use_polish) {
                         return result;
                     }
                 }
@@ -1721,7 +1801,10 @@ mod service {
                 await_ready(&mut session, &mut idle, &mut none, &mut finished).await;
         }
         let result = match ready {
-            Ok(Ready::Yes) => send(&mut session, piece).await,
+            Ok(Ready::Yes) => {
+                let use_polish = !matches!(mode, super::Mode::Polish) || smart_polish();
+                send(&mut session, piece, use_polish).await
+            }
             Ok(Ready::No(message)) => Err(not_ready(message)),
             Err(error) => Err(error),
         };
@@ -1745,7 +1828,7 @@ mod service {
         let mut warm: Option<RealtimeSession> = None;
         let mut texts: Vec<String> = Vec::new();
         let mode = take_whole_mode();
-        let clip = if whisper_mode() {
+        let clip = if whisper_active() {
             let mut clip = clip;
             super::QuietPickup::default().process(&mut clip);
             clip
@@ -1795,7 +1878,7 @@ mod service {
                 audio,
                 shared,
                 reply: replies,
-                quiet: whisper_mode().then(super::QuietPickup::default),
+                quiet: whisper_active().then(super::QuietPickup::default),
             })
         }
     }
@@ -1971,11 +2054,33 @@ mod service {
         None
     }
 
+    pub(crate) fn set_active_input_bluetooth(_is_bluetooth: bool) {}
+
     pub(crate) fn whisper_mode() -> bool {
         false
     }
 
+    pub(crate) fn whisper_active() -> bool {
+        false
+    }
+
     pub(crate) fn set_whisper_mode(_on: bool) {}
+
+    pub(crate) fn smart_polish() -> bool {
+        true
+    }
+
+    pub(crate) fn set_smart_polish(_on: bool) {}
+
+    pub(crate) fn large_hud() -> bool {
+        false
+    }
+
+    pub(crate) fn hud_scale() -> f32 {
+        1.0
+    }
+
+    pub(crate) fn set_large_hud(_on: bool) {}
 
     pub(crate) fn remove_trailing_period() -> bool {
         false
@@ -2080,6 +2185,19 @@ mod quiet_pickup_tests {
         let mut quiet_fresh = QuietPickup::default();
         quiet_fresh.process(&mut silent);
         assert!(silent.iter().all(|s| *s == 0.0));
+
+        // 正常说话音量（RMS 约 0.05 >= 0.04）应保持 1x 直通，不过度放大
+        let mut normal: Vec<f32> = (0..6400)
+            .map(|i| 0.07 * (i as f32 * 0.08).sin())
+            .collect();
+        let orig_rms = (normal[3200..].iter().map(|s| s * s).sum::<f32>() / 3200.0).sqrt();
+        let mut normal_pickup = QuietPickup::default();
+        normal_pickup.process(&mut normal);
+        let after_rms = (normal[3200..].iter().map(|s| s * s).sum::<f32>() / 3200.0).sqrt();
+        assert!(
+            (after_rms - orig_rms).abs() < 0.005,
+            "normal speech should stay near 1x, orig={orig_rms}, after={after_rms}"
+        );
 
         let mut loud: Vec<f32> = (0..640)
             .map(|i| 0.5 * (i as f32 * 0.08).sin())

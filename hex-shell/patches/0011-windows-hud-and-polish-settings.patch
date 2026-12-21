@@ -213,20 +213,22 @@ index abe1d8d..7c7cd8f 100644
 +    ]
  }
 diff --git a/src/rune_ui/general/page.rs b/src/rune_ui/general/page.rs
-index ab1314d..e80460b 100644
+index ab1314d..e458aab 100644
 --- a/src/rune_ui/general/page.rs
 +++ b/src/rune_ui/general/page.rs
-@@ -19,9 +19,41 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+@@ -19,9 +19,43 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
      content = content
          .child(basics(ui, p, layer))
          .child(crate::rune_ui::agent_card::section(ui, p));
 +    let mut audio_rows = audio(ui, p, layer);
 +    let mut dictation_rows = dictation(ui, p, layer);
 +    if crate::transcription::engine::netease::ui_enabled() {
-+        let row_key = |row: &CardRow| match row {
-+            CardRow::Shown(el) => el.key_ref().unwrap_or(""),
-+            CardRow::Folding { key, .. } => key,
-+        };
++        fn row_key(row: &CardRow) -> &str {
++            match row {
++                CardRow::Shown(el) => el.key_ref().unwrap_or(""),
++                CardRow::Folding { key, .. } => key,
++            }
++        }
 +        if let Some(pos) = audio_rows
 +            .iter()
 +            .position(|row| row_key(row) == "avoid-bluetooth-microphone")

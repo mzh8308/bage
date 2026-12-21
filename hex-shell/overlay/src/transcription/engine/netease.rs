@@ -209,6 +209,7 @@ mod service {
             edited_text: String,
         },
         AutoAddHotWords {
+            correction_id: Option<String>,
             words: Vec<String>,
         },
     }
@@ -737,9 +738,17 @@ mod service {
                             .await;
                         }
                     }
-                    HttpJob::AutoAddHotWords { words } => {
+                    HttpJob::AutoAddHotWords {
+                        correction_id,
+                        words,
+                    } => {
                         if let Ok(credentials) = credentials {
-                            run_auto_add_hot_words(&credentials, &words).await;
+                            run_auto_add_hot_words(
+                                &credentials,
+                                correction_id.as_deref(),
+                                &words,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -759,14 +768,23 @@ mod service {
                     tokio::select! {
                         job = receiver.recv() => break job,
                         event = session.next_event() => match event {
-                            Ok(Some(ServerEvent::HotWordSuggestions { suggestions, .. })) => {
+                            Ok(Some(ServerEvent::HotWordSuggestions {
+                                correction_id,
+                                suggestions,
+                                ..
+                            })) => {
                                 let words: Vec<String> = suggestions
                                     .into_iter()
                                     .map(|s| s.word)
                                     .filter(|w| !w.trim().is_empty())
                                     .collect();
                                 if !words.is_empty() {
-                                    let _ = http_jobs().send(HttpJob::AutoAddHotWords { words });
+                                    let correction_id = (!correction_id.trim().is_empty())
+                                        .then_some(correction_id);
+                                    let _ = http_jobs().send(HttpJob::AutoAddHotWords {
+                                        correction_id,
+                                        words,
+                                    });
                                 }
                             }
                             Ok(Some(_)) => {}
@@ -948,8 +966,13 @@ mod service {
                     .map(|w| w.trim().to_owned())
                     .filter(|w| !w.is_empty())
                     .collect();
+                let correction_id = resp
+                    .get("correctionId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 if !words.is_empty() {
-                    run_auto_add_hot_words(credentials, &words).await;
+                    run_auto_add_hot_words(credentials, correction_id, &words).await;
                 }
             }
             Err(error) => {
@@ -958,10 +981,14 @@ mod service {
         }
     }
 
-    async fn run_auto_add_hot_words(credentials: &Credentials, words: &[String]) {
+    async fn run_auto_add_hot_words(
+        credentials: &Credentials,
+        correction_id: Option<&str>,
+        words: &[String],
+    ) {
         static AUTO_ADDED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
         let seen = AUTO_ADDED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
-        let mut added = Vec::new();
+        let mut pending = Vec::new();
         for raw in words {
             let word = raw.trim();
             if word.is_empty() {
@@ -971,29 +998,56 @@ mod service {
                 .lock()
                 .map(|guard| guard.contains(word))
                 .unwrap_or(false);
-            if already_seen {
+            if already_seen || pending.iter().any(|existing: &String| existing == word) {
                 continue;
             }
-            match credentials
-                .client
-                .add_hot_word(&credentials.context, &credentials.meta, now_ms(), word)
-                .await
-            {
-                Ok(_) => {
-                    if let Ok(mut guard) = seen.lock() {
-                        guard.insert(word.to_owned());
-                    }
-                    added.push(word.to_owned());
-                }
-                Err(error) => {
-                    tracing::warn!(%error, word, "auto-add NetEase hot word failed");
-                }
-            }
+            pending.push(word.to_owned());
         }
-        if !added.is_empty() {
-            tracing::info!(?added, "auto-added NetEase hot words from correction");
-            #[cfg(target_os = "windows")]
-            crate::windows::bluetooth_notify::notify_hot_words_added(&added);
+        if pending.is_empty() {
+            return;
+        }
+        let Some(correction_id) = correction_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            tracing::warn!(
+                words = ?pending,
+                "skipped NetEase auto hot-word suggestions without correction_id"
+            );
+            return;
+        };
+        match credentials
+            .client
+            .submit_suggestion_action(
+                &credentials.context,
+                &credentials.meta,
+                now_ms(),
+                correction_id,
+                "ACCEPTED",
+                &pending,
+            )
+            .await
+        {
+            Ok(resp) => {
+                if let Ok(mut guard) = seen.lock() {
+                    for word in &pending {
+                        guard.insert(word.clone());
+                    }
+                }
+                tracing::info!(
+                    correction_id,
+                    accepted = ?pending,
+                    %resp,
+                    "accepted NetEase auto hot-word suggestions"
+                );
+                #[cfg(target_os = "windows")]
+                crate::windows::bluetooth_notify::notify_hot_words_added(&pending);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    correction_id,
+                    words = ?pending,
+                    "accept NetEase auto hot-word suggestions failed"
+                );
+            }
         }
     }
 

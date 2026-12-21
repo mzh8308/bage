@@ -35,6 +35,8 @@ pub const PERSONALIZATION_PATH: &str = "/api/v1/personalization";
 pub const HOT_WORDS_PATH: &str = "/api/v1/hot-words";
 /// 改字纠错上报接口前缀（Observed：`/api/v1/personalization/generations/{id}/correction`）。
 pub const GENERATION_CORRECTION_PREFIX: &str = "/api/v1/personalization/generations";
+/// 纠错热词建议处理接口前缀（Observed：`/api/v1/personalization/corrections/{id}/suggestion-action`）。
+pub const CORRECTION_SUGGESTION_ACTION_PREFIX: &str = "/api/v1/personalization/corrections";
 /// 登录用户标识头（Observed；部分模块会附带，网关主要按 Cookie 鉴权）。
 pub const HEADER_USER: &str = "X-Typeless-User";
 
@@ -421,6 +423,37 @@ impl ApiClient {
                 "editFinishedAt": edit_finished_at_ms,
             }));
         let body = self.send(self.apply_auth(builder), "纠错学习接口").await?;
+        parse_envelope(&body)
+    }
+
+    /// 处理服务端通过 `hot-word.suggestions` 推送的纠错热词建议（采纳后写入云端「自动识别」词库）：
+    /// `POST /api/v1/personalization/corrections/{correction_id}/suggestion-action`。
+    /// `action` 为 `"ACCEPTED"` 或 `"REJECTED"`，`words` 为本次处理的候选词列表。
+    pub async fn submit_suggestion_action(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+        correction_id: &str,
+        action: &str,
+        words: &[String],
+    ) -> Result<serde_json::Value> {
+        check_hot_word_id(correction_id)?;
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!(
+            "{}{}/{}/suggestion-action",
+            self.base_url, CORRECTION_SUGGESTION_ACTION_PREFIX, correction_id
+        );
+        let builder = self
+            .http
+            .post(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&serde_json::json!({
+                "action": action,
+                "words": words,
+            }));
+        let body = self.send(self.apply_auth(builder), "热词建议接口").await?;
         parse_envelope(&body)
     }
 

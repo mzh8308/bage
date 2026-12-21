@@ -43,10 +43,29 @@ struct PendingReply {
     rx: Receiver<Result<Vec<HotWord>, String>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Filter {
+    #[default]
+    All,
+    Manual,
+    Auto,
+}
+
+impl Filter {
+    fn matches(self, word: &HotWord) -> bool {
+        match self {
+            Self::All => true,
+            Self::Manual => word.manual,
+            Self::Auto => !word.manual,
+        }
+    }
+}
+
 /// 网易云端热词弹窗状态（挂在 `VocabularyEditor` 里）。
 #[derive(Default)]
 pub(super) struct HotEditor {
     rows: Vec<HotRow>,
+    filter: Filter,
     add_input: TextEdit,
     /// 行被并发刷新移除时，编辑回调落在这里而不污染其它行。
     detached: TextEdit,
@@ -268,6 +287,10 @@ fn rename_word(ui: &mut Ui, id: &str) {
     );
 }
 
+fn set_filter(ui: &mut Ui, filter: Filter) {
+    ui.vocabulary.netease.filter = filter;
+}
+
 fn remove_word(ui: &mut Ui, id: &str) {
     if ui.vocabulary.netease.loading {
         return;
@@ -337,6 +360,7 @@ fn word_row(p: Paint, entry: &HotRow, busy: bool) -> El {
             move |ui: &mut Ui| remove_word(ui, &remove_id),
         ));
     } else {
+        let remove_id = id;
         line = line
             .child(
                 text(&entry.word.word)
@@ -352,7 +376,12 @@ fn word_row(p: Paint, entry: &HotRow, busy: bool) -> El {
                     .font(p.meta())
                     .color(p.faint())
                     .shrink(),
-            );
+            )
+            .child(remove_button(
+                p,
+                ControlSize::Regular,
+                move |ui: &mut Ui| remove_word(ui, &remove_id),
+            ));
     }
     line
 }
@@ -368,7 +397,7 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
         .gap(4.0)
         .child(
             text(tr(
-                "Cloud hot words synced with your NetEase account. Auto-detected words are read-only.",
+                "Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.",
             ))
             .key("description")
             .font(p.description())
@@ -404,6 +433,46 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
             |ui: &mut Ui, _| add_word(ui),
         ));
 
+    let total_count = hot.rows.len();
+    let manual_count = hot.rows.iter().filter(|row| row.word.manual).count();
+    let auto_count = total_count.saturating_sub(manual_count);
+    let tab = |key: &str, label: String, target: Filter| {
+        let kind = if hot.filter == target {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        };
+        button(p, key, &label, kind, move |ui: &mut Ui, _| {
+            set_filter(ui, target)
+        })
+    };
+    let filter_bar = row()
+        .key("hot-word-filter")
+        .px(METRICS.row_px)
+        .gap(8.0)
+        .center_y()
+        .child(tab(
+            "filter-all",
+            format!("{} ({total_count})", tr("All")),
+            Filter::All,
+        ))
+        .child(tab(
+            "filter-manual",
+            format!("{} ({manual_count})", tr("Manual")),
+            Filter::Manual,
+        ))
+        .child(tab(
+            "filter-auto",
+            format!("{} ({auto_count})", tr("Auto")),
+            Filter::Auto,
+        ));
+
+    let visible: Vec<&HotRow> = hot
+        .rows
+        .iter()
+        .filter(|entry| hot.filter.matches(&entry.word))
+        .collect();
+
     let list_section = if hot.loading && !hot.loaded {
         col()
             .key("hot-loading")
@@ -414,7 +483,7 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
                     .font(p.description())
                     .color(p.muted()),
             )
-    } else if hot.rows.is_empty() {
+    } else if visible.is_empty() {
         col()
             .key("hot-empty")
             .px(METRICS.row_px)
@@ -429,8 +498,8 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
             .key("hot-words")
             .pl(SIDE_ROOM)
             .pr(METRICS.row_px)
-            .children(hot.rows.iter().map(|entry| word_row(p, entry, busy)));
-        let height = hot.rows.len() as f32 * ROW_HEIGHT + FADES.0 + FADES.1;
+            .children(visible.iter().map(|entry| word_row(p, entry, busy)));
+        let height = visible.len() as f32 * ROW_HEIGHT + FADES.0 + FADES.1;
         col()
             .key("hot-word-column")
             .shrink()
@@ -451,7 +520,7 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
             )
     };
 
-    let mut body = vec![heading, add_bar, list_section];
+    let mut body = vec![heading, add_bar, filter_bar, list_section];
     if let Some(status) = &hot.status {
         body.push(note(
             "hot-status",

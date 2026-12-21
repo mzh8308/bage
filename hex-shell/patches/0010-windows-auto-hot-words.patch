@@ -36,58 +36,64 @@ index 9449c21..f1abc05 100644
          "labs.dictation_mic",
          Kind::Bool,
 diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
-index 897edbb..bc39d5f 100644
+index 897edbb..c3450aa 100644
 --- a/src/desktop/i18n/netease_account.rs
 +++ b/src/desktop/i18n/netease_account.rs
-@@ -28,6 +28,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+@@ -28,6 +28,9 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
      ("Drop a period at the end of each dictation, keeping ? and !", ["Usuwa kropkę na końcu dyktowania, zostawiając ? i !", "去掉听写末尾的句号，保留问号和感叹号。", "音声入力の末尾の句点を削除し、? と ! は残します。", "Entfernt den Punkt am Ende eines Diktats, ? und ! bleiben.", "Elimina el punto al final del dictado y conserva ? y !.", "Прибирає крапку в кінці диктування, зберігаючи ? та !."]),
      ("Punctuation to spaces", ["Interpunkcja jako spacje", "标点换成空格", "句読点をスペースに変換", "Satzzeichen als Leerzeichen", "Puntuación como espacios", "Пунктуація як пробіли"]),
      ("Replace commas, periods and other punctuation with spaces", ["Zamienia przecinki, kropki i inne znaki interpunkcyjne na spacje.", "把逗号、句号等标点替换为空格。", "カンマや句点などの句読点をスペースに置き換えます。", "Ersetzt Kommas, Punkte und andere Satzzeichen durch Leerzeichen.", "Sustituye comas, puntos y otros signos por espacios.", "Замінює коми, крапки та інші розділові знаки на пробіли."]),
++    ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", ["Słowa kluczowe w chmurze zsynchronizowane z kontem NetEase. Zarządzaj słowami dodanymi ręcznie i wykrytymi automatycznie.", "与网易账号同步的云端热词，支持管理手动添加与自动识别词条。", "NetEase アカウントと同期されたクラウドホットワード。手動追加と自動認識の両方を管理できます。", "Mit deinem NetEase-Konto synchronisierte Cloud-Hotwords. Verwalte manuell hinzugefügte und automatisch erkannte Wörter.", "Palabras clave en la nube sincronizadas con tu cuenta NetEase. Gestiona palabras manuales y detectadas automáticamente.", "Хмарні ключові слова, синхронізовані з вашим обліковим записом NetEase. Керуйте ручними та автоматично визначеними словами."]),
 +    ("Auto-learn hot words", ["Automatyczne uczenie słów kluczowych", "自动学习热词", "ホットワード自動学習", "Hotwords automatisch lernen", "Aprendizaje automático de palabras clave", "Автоматичне вивчення гарячих слів"]),
 +    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", ["Śledzi ręczne poprawki tuż po wklejeniu dyktowania i automatycznie dodaje rozpoznane terminy do słownika w chmurze NetEase.", "听写粘贴后若手动修改错词，自动提取并添加到网易云端热词库。", "音声入力の貼り付け直後の手動修正を監視し、認識された語句を NetEase クラウド辞書に自動追加します。", "Beobachtet manuelle Korrekturen direkt nach dem Einfügen eines Diktats und fügt erkannte Begriffe automatisch deinem NetEase-Cloud-Wörterbuch hinzu.", "Supervisa ediciones manuales justo después de pegar un dictado y añade automáticamente los términos reconocidos a tu diccionario en la nube de NetEase.", "Відстежує ручні правки одразу після вставки диктування та автоматично додає розпізнані терміни до хмарного словника NetEase."]),
  ];
  
  #[rustfmt::skip]
-@@ -57,6 +59,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+@@ -57,6 +60,9 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
      ("Drop a period at the end of each dictation, keeping ? and !", "Supprime le point à la fin de chaque dictée, en conservant ? et !."),
      ("Punctuation to spaces", "Ponctuation en espaces"),
      ("Replace commas, periods and other punctuation with spaces", "Remplace les virgules, points et autres signes de ponctuation par des espaces."),
++    ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "Mots-clés cloud synchronisés avec votre compte NetEase. Gérez les mots manuels et détectés automatiquement."),
 +    ("Auto-learn hot words", "Apprentissage auto des mots-clés"),
 +    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Surveille les corrections manuelles après le collage d'une dictée et ajoute automatiquement les termes au dictionnaire cloud NetEase."),
  ];
  
  #[rustfmt::skip]
-@@ -86,6 +90,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+@@ -86,6 +92,9 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
      ("Drop a period at the end of each dictation, keeping ? and !", "Remove o ponto no final de cada ditado, mantendo ? e !."),
      ("Punctuation to spaces", "Pontuação como espaços"),
      ("Replace commas, periods and other punctuation with spaces", "Substitui vírgulas, pontos e outros sinais de pontuação por espaços."),
++    ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "Palavras-chave na nuvem sincronizadas com sua conta NetEase. Gerencie palavras manuais e detectadas automaticamente."),
 +    ("Auto-learn hot words", "Aprender palavras-chave automaticamente"),
 +    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Observa edições manuais logo após colar um ditado e adiciona automaticamente os termos ao dicionário na nuvem do NetEase."),
  ];
  
  #[rustfmt::skip]
-@@ -115,6 +121,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+@@ -115,6 +124,9 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
      ("Drop a period at the end of each dictation, keeping ? and !", "Убирает точку в конце диктовки, сохраняя ? и !."),
      ("Punctuation to spaces", "Знаки препинания — пробелы"),
      ("Replace commas, periods and other punctuation with spaces", "Заменяет запятые, точки и другие знаки препинания пробелами."),
++    ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "Облачные ключевые слова, синхронизированные с аккаунтом NetEase. Управляйте ручными и автоматически распознанными словами."),
 +    ("Auto-learn hot words", "Автообучение ключевым словам"),
 +    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Отслеживает ручные правки сразу после вставки диктовки и автоматически добавляет слова в облачный словарь NetEase."),
  ];
  
  #[rustfmt::skip]
-@@ -144,6 +152,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+@@ -144,6 +156,9 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
      ("Drop a period at the end of each dictation, keeping ? and !", "Eltávolítja a pontot a diktálás végéről, a ? és ! megmarad."),
      ("Punctuation to spaces", "Írásjelek szóközként"),
      ("Replace commas, periods and other punctuation with spaces", "Vesszőket, pontokat és más írásjeleket szóközre cserél."),
++    ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "A NetEase-fiókkal szinkronizált felhős kulcsszavak. Kezelje a kézi és az automatikusan felismert szavakat is."),
 +    ("Auto-learn hot words", "Kulcsszavak automatikus tanulása"),
 +    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Figyeli a kézi javításokat a diktálás beillesztése után, és automatikusan hozzáadja a szavakat a NetEase felhőszótárhoz."),
  ];
  
  #[rustfmt::skip]
-@@ -173,4 +183,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
+@@ -173,4 +188,7 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
      ("Drop a period at the end of each dictation, keeping ? and !", "Her diktenin sonundaki noktayı kaldırır, ? ve ! kalır."),
      ("Punctuation to spaces", "Noktalama boşluğa dönüşsün"),
      ("Replace commas, periods and other punctuation with spaces", "Virgül, nokta ve diğer noktalama işaretlerini boşlukla değiştirir."),
++    ("Cloud hot words synced with your NetEase account. Manage both manual and auto-detected words.", "NetEase hesabınızla eşitlenen bulut anahtar kelimeleri. Hem manuel hem de otomatik algılanan kelimeleri yönetin."),
 +    ("Auto-learn hot words", "Anahtar kelimeleri otomatik öğren"),
 +    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Dikte yapıştırıldıktan sonraki elle düzeltmeleri izler ve terimleri otomatik olarak NetEase bulut sözlüğüne ekler."),
  ];
@@ -313,10 +319,10 @@ index 0b9cc53..db8d9ad 100644
                          .press_return()
 diff --git a/src/windows/hot_word_learn.rs b/src/windows/hot_word_learn.rs
 new file mode 100644
-index 0000000..e59473e
+index 0000000..363177d
 --- /dev/null
 +++ b/src/windows/hot_word_learn.rs
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,487 @@
 +//! Lightweight post-paste edit observer for NetEase auto-hot-word learning
 +//! (`Labs › Auto-learn hot words`, Windows only).
 +//!
@@ -466,19 +472,29 @@ index 0000000..e59473e
 +        return observe_one(newer, rx);
 +    }
 +    let poll_deadline = Instant::now() + ANCHOR_POLL_TIMEOUT;
++    let mut had_uia_text = false;
 +    let (prefix, suffix) = loop {
 +        if foreground_hwnd() != req.hwnd {
 +            return;
 +        }
-+        if let Some(after_text) = read_focused_text_bounded()
-+            && let Some(anchors) =
++        if let Some(after_text) = read_focused_text_bounded() {
++            if !after_text.is_empty() {
++                had_uia_text = true;
++            }
++            if let Some(anchors) =
 +                locate_anchors(req.before_text.as_deref(), &after_text, &req.pasted_text)
-+        {
-+            break anchors;
++            {
++                tracing::info!(
++                    generation_id = %req.generation_id,
++                    "hot-word observer anchored pasted text via UIA"
++                );
++                break anchors;
++            }
 +        }
 +        if Instant::now() >= poll_deadline {
-+            tracing::debug!(
++            tracing::info!(
 +                generation_id = %req.generation_id,
++                had_uia_text,
 +                "hot-word observer could not anchor pasted text via UIA"
 +            );
 +            return;
@@ -663,28 +679,36 @@ index 0000000..e59473e
 +    // SAFETY: queries the currently focused UIA element.
 +    let elem = unsafe { auto.GetFocusedElement().ok()? };
 +    let composing = is_ime_composing(&elem);
-+    // SAFETY: reads ValuePattern if supported by the focused control.
-+    if let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_ValuePatternId) }
-+        && let Ok(val) = pat.cast::<IUIAutomationValuePattern>()
-+        && let Ok(bstr) = unsafe { val.CurrentValue() }
-+    {
-+        return Some(FocusedSnapshot {
-+            text: bstr.to_string(),
-+            composing,
-+        });
-+    }
-+    // SAFETY: falls back to TextPattern (RichEdit / browsers / Word / VS Code).
++    let mut fallback_text: Option<String> = None;
++    // SAFETY: prefers TextPattern first (Chromium/Edge/Electron contenteditable,
++    // RichEdit, Word, VS Code) because Chromium often exposes an empty
++    // ValuePattern alongside a populated TextPattern.
 +    if let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_TextPatternId) }
 +        && let Ok(text_pat) = pat.cast::<IUIAutomationTextPattern>()
 +        && let Ok(range) = unsafe { text_pat.DocumentRange() }
 +        && let Ok(bstr) = unsafe { range.GetText(MAX_OBSERVED_CHARS as i32) }
 +    {
-+        return Some(FocusedSnapshot {
-+            text: bstr.to_string(),
-+            composing,
-+        });
++        let text = bstr.to_string();
++        if !text.is_empty() {
++            return Some(FocusedSnapshot { text, composing });
++        }
++        fallback_text = Some(text);
 +    }
-+    None
++    // SAFETY: falls back to ValuePattern (single-line inputs, address bars,
++    // Win32 Edit controls) when TextPattern is absent or empty.
++    if let Ok(pat) = unsafe { elem.GetCurrentPattern(UIA_ValuePatternId) }
++        && let Ok(val) = pat.cast::<IUIAutomationValuePattern>()
++        && let Ok(bstr) = unsafe { val.CurrentValue() }
++    {
++        let text = bstr.to_string();
++        if !text.is_empty() {
++            return Some(FocusedSnapshot { text, composing });
++        }
++        if fallback_text.is_none() {
++            fallback_text = Some(text);
++        }
++    }
++    fallback_text.map(|text| FocusedSnapshot { text, composing })
 +}
 +
 +/// Locates short prefix and suffix anchors around `pasted` inside `after`.

@@ -35,6 +35,62 @@ index 9449c21..f1abc05 100644
      key(
          "labs.dictation_mic",
          Kind::Bool,
+diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
+index 897edbb..bc39d5f 100644
+--- a/src/desktop/i18n/netease_account.rs
++++ b/src/desktop/i18n/netease_account.rs
+@@ -28,6 +28,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+     ("Drop a period at the end of each dictation, keeping ? and !", ["Usuwa kropkę na końcu dyktowania, zostawiając ? i !", "去掉听写末尾的句号，保留问号和感叹号。", "音声入力の末尾の句点を削除し、? と ! は残します。", "Entfernt den Punkt am Ende eines Diktats, ? und ! bleiben.", "Elimina el punto al final del dictado y conserva ? y !.", "Прибирає крапку в кінці диктування, зберігаючи ? та !."]),
+     ("Punctuation to spaces", ["Interpunkcja jako spacje", "标点换成空格", "句読点をスペースに変換", "Satzzeichen als Leerzeichen", "Puntuación como espacios", "Пунктуація як пробіли"]),
+     ("Replace commas, periods and other punctuation with spaces", ["Zamienia przecinki, kropki i inne znaki interpunkcyjne na spacje.", "把逗号、句号等标点替换为空格。", "カンマや句点などの句読点をスペースに置き換えます。", "Ersetzt Kommas, Punkte und andere Satzzeichen durch Leerzeichen.", "Sustituye comas, puntos y otros signos por espacios.", "Замінює коми, крапки та інші розділові знаки на пробіли."]),
++    ("Auto-learn hot words", ["Automatyczne uczenie słów kluczowych", "自动学习热词", "ホットワード自動学習", "Hotwords automatisch lernen", "Aprendizaje automático de palabras clave", "Автоматичне вивчення гарячих слів"]),
++    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", ["Śledzi ręczne poprawki tuż po wklejeniu dyktowania i automatycznie dodaje rozpoznane terminy do słownika w chmurze NetEase.", "听写粘贴后若手动修改错词，自动提取并添加到网易云端热词库。", "音声入力の貼り付け直後の手動修正を監視し、認識された語句を NetEase クラウド辞書に自動追加します。", "Beobachtet manuelle Korrekturen direkt nach dem Einfügen eines Diktats und fügt erkannte Begriffe automatisch deinem NetEase-Cloud-Wörterbuch hinzu.", "Supervisa ediciones manuales justo después de pegar un dictado y añade automáticamente los términos reconocidos a tu diccionario en la nube de NetEase.", "Відстежує ручні правки одразу після вставки диктування та автоматично додає розпізнані терміни до хмарного словника NetEase."]),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -57,6 +59,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+     ("Drop a period at the end of each dictation, keeping ? and !", "Supprime le point à la fin de chaque dictée, en conservant ? et !."),
+     ("Punctuation to spaces", "Ponctuation en espaces"),
+     ("Replace commas, periods and other punctuation with spaces", "Remplace les virgules, points et autres signes de ponctuation par des espaces."),
++    ("Auto-learn hot words", "Apprentissage auto des mots-clés"),
++    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Surveille les corrections manuelles après le collage d'une dictée et ajoute automatiquement les termes au dictionnaire cloud NetEase."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -86,6 +90,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+     ("Drop a period at the end of each dictation, keeping ? and !", "Remove o ponto no final de cada ditado, mantendo ? e !."),
+     ("Punctuation to spaces", "Pontuação como espaços"),
+     ("Replace commas, periods and other punctuation with spaces", "Substitui vírgulas, pontos e outros sinais de pontuação por espaços."),
++    ("Auto-learn hot words", "Aprender palavras-chave automaticamente"),
++    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Observa edições manuais logo após colar um ditado e adiciona automaticamente os termos ao dicionário na nuvem do NetEase."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -115,6 +121,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+     ("Drop a period at the end of each dictation, keeping ? and !", "Убирает точку в конце диктовки, сохраняя ? и !."),
+     ("Punctuation to spaces", "Знаки препинания — пробелы"),
+     ("Replace commas, periods and other punctuation with spaces", "Заменяет запятые, точки и другие знаки препинания пробелами."),
++    ("Auto-learn hot words", "Автообучение ключевым словам"),
++    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Отслеживает ручные правки сразу после вставки диктовки и автоматически добавляет слова в облачный словарь NetEase."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -144,6 +152,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+     ("Drop a period at the end of each dictation, keeping ? and !", "Eltávolítja a pontot a diktálás végéről, a ? és ! megmarad."),
+     ("Punctuation to spaces", "Írásjelek szóközként"),
+     ("Replace commas, periods and other punctuation with spaces", "Vesszőket, pontokat és más írásjeleket szóközre cserél."),
++    ("Auto-learn hot words", "Kulcsszavak automatikus tanulása"),
++    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Figyeli a kézi javításokat a diktálás beillesztése után, és automatikusan hozzáadja a szavakat a NetEase felhőszótárhoz."),
+ ];
+ 
+ #[rustfmt::skip]
+@@ -173,4 +183,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
+     ("Drop a period at the end of each dictation, keeping ? and !", "Her diktenin sonundaki noktayı kaldırır, ? ve ! kalır."),
+     ("Punctuation to spaces", "Noktalama boşluğa dönüşsün"),
+     ("Replace commas, periods and other punctuation with spaces", "Virgül, nokta ve diğer noktalama işaretlerini boşlukla değiştirir."),
++    ("Auto-learn hot words", "Anahtar kelimeleri otomatik öğren"),
++    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Dikte yapıştırıldıktan sonraki elle düzeltmeleri izler ve terimleri otomatik olarak NetEase bulut sözlüğüne ekler."),
+ ];
 diff --git a/src/labs/card.rs b/src/labs/card.rs
 index 5ffa7c1..2bf21dd 100644
 --- a/src/labs/card.rs

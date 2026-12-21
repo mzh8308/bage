@@ -400,7 +400,7 @@ impl ApiClient {
         operation_type: &str,
         original_text: &str,
         edited_text: &str,
-        edit_finished_at: &str,
+        edit_finished_at_ms: i64,
     ) -> Result<serde_json::Value> {
         check_hot_word_id(generation_id)?;
         let request = TicketRequest::build(ctx, meta, now_ms)?;
@@ -414,10 +414,11 @@ impl ApiClient {
             .query(&request.params)
             .header(reqwest::header::ACCEPT, "application/json")
             .json(&serde_json::json!({
+                "generationId": generation_id,
                 "operationType": operation_type,
                 "originalText": original_text,
                 "editedText": edited_text,
-                "editFinishedAt": edit_finished_at,
+                "editFinishedAt": edit_finished_at_ms,
             }));
         let body = self.send(self.apply_auth(builder), "纠错学习接口").await?;
         parse_envelope(&body)

@@ -30,8 +30,8 @@ const CUT_WINDOW: usize = 2 * 16_000;
 
 pub(crate) use bageshuo_rs::api::client::TargetLanguage;
 pub(crate) use service::{
-    NeteaseStream, account_label, apply_punctuation_preferences, arm_mode, auto_add_hot_words,
-    clear_mode, enabled, ensure_login, hot_words, punctuation_to_space, remove_trailing_period,
+    NeteaseStream, account_label, apply_punctuation_preferences, arm_mode, clear_mode, enabled,
+    ensure_login, hot_words, punctuation_to_space, remove_trailing_period,
     set_punctuation_to_space, set_remove_trailing_period, set_target_language, set_whisper_mode,
     submit_correction, switch_account, take_last_generation, target_language, target_languages,
     transcribe_whole, whisper_mode,
@@ -915,28 +915,6 @@ mod service {
     }
 
     /// 网易 `utterance.start` 的 `sourceLanguage`：固定 `AUTO`（对齐官方两端不锁语种的行为）。
-    fn format_utc_iso8601(ms: i64) -> String {
-        let secs = ms.div_euclid(1_000);
-        let millis = ms.rem_euclid(1_000);
-        let days = secs.div_euclid(86_400);
-        let sod = secs.rem_euclid(86_400);
-        let hour = sod / 3_600;
-        let minute = (sod % 3_600) / 60;
-        let second = sod % 60;
-        // Howard Hinnant civil-from-days algorithm (UTC).
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = yoe + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = doy - (153 * mp + 2) / 5 + 1;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = y + i64::from(month <= 2);
-        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
-    }
-
     async fn run_submit_correction(
         credentials: &Credentials,
         generation_id: &str,
@@ -945,7 +923,6 @@ mod service {
         edited_text: &str,
     ) {
         let now = now_ms();
-        let finished_at = format_utc_iso8601(now);
         match credentials
             .client
             .submit_generation_correction(
@@ -956,11 +933,25 @@ mod service {
                 operation_type,
                 original_text,
                 edited_text,
-                &finished_at,
+                now,
             )
             .await
         {
-            Ok(_) => tracing::info!(generation_id, "submitted NetEase correction"),
+            Ok(resp) => {
+                tracing::info!(generation_id, %resp, "submitted NetEase correction");
+                let words: Vec<String> = resp
+                    .get("suggestions")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.get("word").and_then(|w| w.as_str()))
+                    .map(|w| w.trim().to_owned())
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                if !words.is_empty() {
+                    run_auto_add_hot_words(credentials, &words).await;
+                }
+            }
             Err(error) => {
                 tracing::warn!(%error, generation_id, "NetEase correction submission failed");
             }
@@ -1686,12 +1677,6 @@ mod service {
         });
     }
 
-    pub(crate) fn auto_add_hot_words(words: Vec<String>) {
-        if !words.is_empty() {
-            let _ = http_jobs().send(HttpJob::AutoAddHotWords { words });
-        }
-    }
-
     pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {
         let (reply, replies) = mpsc::channel();
         http_jobs()
@@ -1826,8 +1811,6 @@ mod service {
         _edited_text: String,
     ) {
     }
-
-    pub(crate) fn auto_add_hot_words(_words: Vec<String>) {}
 
     pub(crate) fn target_languages() -> Outcome<Vec<super::TargetLanguage>> {
         Err("the speech service is only built for Windows".into())

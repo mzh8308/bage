@@ -37,61 +37,83 @@ pub(crate) use service::{
     transcribe_whole, whisper_mode,
 };
 
-/// 小声拾音（`whisperMode`）的客户端音频处理：去直流 + 软拐点自适应增益 + 软限幅。
+/// 小声拾音（`whisperMode`）的客户端音频处理：连续一阶去直流 + 时间常数 AGC + 逐采样斜坡平滑。
 ///
-/// 不使用硬噪声门衰减（避免把低声字词或轻声辅音误切掉），而是对极静底噪保持
-/// 1x 增益，对轻声人声快速平滑拉升至目标 RMS，并用软限幅防止突发大声削波。
-/// 实时流、整段补传与浮窗声波电平共用同一套增益曲线。
+/// 面向云端 ASR 声学模型优先保证线性无失真与频谱连续：
+/// - 跨块连续 1-pole 高通去直流（~12.7 Hz），避免短块减均值挖掉人声基频或产生块边界跳变；
+/// - 平滑系数按块时长 `dt` 归一化，10 ms 实时流回调与 40 ms 整段补传特性一致；
+/// - 句间静音缓慢回落（1.5 s）保持字间连贯，轻声平滑抬升（200 ms），大声起音快速压住（25 ms）；
+/// - 单帧线性峰值天花板（0.75）+ 块内逐采样线性斜坡插值，零削波、零拉链噪声；
+/// - 实时流、整段补传与浮窗声波电平共用同一套增益曲线。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) struct QuietPickup {
     gain: f32,
+    dc_x1: f32,
+    dc_y1: f32,
 }
 
 impl Default for QuietPickup {
     fn default() -> Self {
-        Self { gain: 1.0 }
+        Self {
+            gain: 1.0,
+            dc_x1: 0.0,
+            dc_y1: 0.0,
+        }
     }
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl QuietPickup {
-    const TARGET_RMS: f32 = 0.12;
-    /// 纯设备静音底噪（约 -70.5 dBFS），低于此值保持 1x 不放大也不静音。
-    const SILENCE_FLOOR: f32 = 0.0003;
-    /// 轻声人声拐点（约 -58.4 dBFS），其间平滑过渡到完整 AGC。
-    const SPEECH_KNEE: f32 = 0.0012;
-    const MAX_GAIN: f32 = 24.0;
+    const SAMPLE_RATE: f32 = 16_000.0;
+    /// 一阶去直流系数（16 kHz 下截止约 12.7 Hz）。
+    const DC_POLE: f32 = 0.995;
+    /// 目标 RMS（约 -21.9 dBFS），兼顾云端 ASR 清晰度与浮窗声波跳动幅度。
+    const TARGET_RMS: f32 = 0.08;
+    /// 纯设备静音底噪（约 -68 dBFS），低于此值不触发快降，避免字间抽风。
+    const SILENCE_FLOOR: f32 = 0.0004;
+    /// 轻声人声拐点（约 -55 dBFS），其间平滑过渡到完整 AGC。
+    const SPEECH_KNEE: f32 = 0.0018;
+    const MAX_GAIN: f32 = 12.0;
+    /// 单帧线性峰值上限，保证不触发削波或非线性谐波失真。
+    const PEAK_CEILING: f32 = 0.75;
+    /// 轻声抬升时间常数（秒）。
+    const TAU_UP_SEC: f32 = 0.200;
+    /// 人声变大回落时间常数（秒），开口瞬间压住防过载。
+    const TAU_DOWN_SPEECH_SEC: f32 = 0.025;
+    /// 纯静音慢回落时间常数（秒），避免句间停顿把增益砸回 1x。
+    const TAU_IDLE_DECAY_SEC: f32 = 1.500;
 
-    fn target_gain(rms: f32) -> f32 {
-        if rms <= Self::SILENCE_FLOOR {
-            1.0
-        } else if rms < Self::SPEECH_KNEE {
-            let t = (rms - Self::SILENCE_FLOOR) / (Self::SPEECH_KNEE - Self::SILENCE_FLOOR);
-            let full = (Self::TARGET_RMS / Self::SPEECH_KNEE).clamp(1.0, Self::MAX_GAIN);
-            1.0 + (full - 1.0) * t
+    fn next_gain(&mut self, block_len: usize, rms: f32, raw_peak: f32) -> (f32, f32) {
+        let dt = block_len as f32 / Self::SAMPLE_RATE;
+        let (target, tau) = if rms <= Self::SILENCE_FLOOR {
+            (1.0, Self::TAU_IDLE_DECAY_SEC)
         } else {
-            (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN)
+            let target = if rms < Self::SPEECH_KNEE {
+                let t = (rms - Self::SILENCE_FLOOR) / (Self::SPEECH_KNEE - Self::SILENCE_FLOOR);
+                let full = (Self::TARGET_RMS / Self::SPEECH_KNEE).clamp(1.0, Self::MAX_GAIN);
+                1.0 + (full - 1.0) * t
+            } else {
+                (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN)
+            };
+            let tau = if target > self.gain {
+                Self::TAU_UP_SEC
+            } else {
+                Self::TAU_DOWN_SPEECH_SEC
+            };
+            (target, tau)
+        };
+        let alpha = 1.0 - (-dt / tau).exp();
+        let prev_gain = self.gain;
+        let mut new_gain = prev_gain + (target - prev_gain) * alpha;
+        if raw_peak > 1e-6 {
+            let safe_gain = (Self::PEAK_CEILING / raw_peak).max(1.0);
+            if new_gain > safe_gain {
+                new_gain = safe_gain;
+            }
         }
-    }
-
-    fn step_gain(&mut self, rms: f32) -> f32 {
-        let target = Self::target_gain(rms);
-        let rate = if target > self.gain { 0.55 } else { 0.08 };
-        self.gain += (target - self.gain) * rate;
-        self.gain
-    }
-
-    #[inline]
-    fn soft_limit(sample: f32) -> f32 {
-        const KNEE: f32 = 0.85;
-        let abs = sample.abs();
-        if abs <= KNEE {
-            sample
-        } else {
-            let excess = (abs - KNEE) / (1.0 - KNEE);
-            let limited = KNEE + (1.0 - KNEE) * excess.tanh();
-            sample.signum() * limited.min(1.0)
-        }
+        new_gain = new_gain.clamp(1.0, Self::MAX_GAIN);
+        self.gain = new_gain;
+        (prev_gain, new_gain)
     }
 
     pub(crate) fn process(&mut self, samples: &mut [f32]) {
@@ -99,19 +121,29 @@ impl QuietPickup {
             if block.is_empty() {
                 continue;
             }
-            let len = block.len() as f32;
-            let mean = block.iter().sum::<f32>() / len;
-            let energy: f32 = block
-                .iter()
-                .map(|sample| {
-                    let centered = sample - mean;
-                    centered * centered
-                })
-                .sum();
-            let rms = (energy / len).sqrt();
-            let gain = self.step_gain(rms);
+            let mut x1 = self.dc_x1;
+            let mut y1 = self.dc_y1;
+            let mut energy = 0.0_f32;
+            let mut raw_peak = 0.0_f32;
             for sample in block.iter_mut() {
-                *sample = Self::soft_limit((*sample - mean) * gain);
+                let x = *sample;
+                let y = x - x1 + Self::DC_POLE * y1;
+                x1 = x;
+                y1 = y;
+                *sample = y;
+                energy += y * y;
+                raw_peak = raw_peak.max(y.abs());
+            }
+            self.dc_x1 = x1;
+            self.dc_y1 = y1;
+
+            let rms = (energy / block.len() as f32).sqrt();
+            let (prev_gain, new_gain) = self.next_gain(block.len(), rms, raw_peak);
+            let inv_len = 1.0 / block.len() as f32;
+            for (idx, sample) in block.iter_mut().enumerate() {
+                let t = (idx + 1) as f32 * inv_len;
+                let g = prev_gain + (new_gain - prev_gain) * t;
+                *sample = (*sample * g).clamp(-1.0, 1.0);
             }
         }
     }
@@ -127,19 +159,34 @@ impl QuietPickup {
             if block.is_empty() {
                 continue;
             }
-            let len = block.len() as f32;
-            let mean = block.iter().sum::<f32>() / len;
-            let energy: f32 = block
-                .iter()
-                .map(|sample| {
-                    let centered = sample - mean;
-                    centered * centered
-                })
-                .sum();
-            let rms = (energy / len).sqrt();
-            let gain = self.step_gain(rms);
-            for sample in block {
-                let boosted = Self::soft_limit((*sample - mean) * gain);
+            let x1_start = self.dc_x1;
+            let y1_start = self.dc_y1;
+            let mut x1 = x1_start;
+            let mut y1 = y1_start;
+            let mut energy = 0.0_f32;
+            let mut raw_peak = 0.0_f32;
+            for &x in block {
+                let y = x - x1 + Self::DC_POLE * y1;
+                x1 = x;
+                y1 = y;
+                energy += y * y;
+                raw_peak = raw_peak.max(y.abs());
+            }
+            self.dc_x1 = x1;
+            self.dc_y1 = y1;
+
+            let rms = (energy / block.len() as f32).sqrt();
+            let (prev_gain, new_gain) = self.next_gain(block.len(), rms, raw_peak);
+            let inv_len = 1.0 / block.len() as f32;
+            let mut x1 = x1_start;
+            let mut y1 = y1_start;
+            for (idx, &x) in block.iter().enumerate() {
+                let y = x - x1 + Self::DC_POLE * y1;
+                x1 = x;
+                y1 = y;
+                let t = (idx + 1) as f32 * inv_len;
+                let g = prev_gain + (new_gain - prev_gain) * t;
+                let boosted = (y * g).clamp(-1.0, 1.0);
                 sum_of_squares += boosted * boosted;
                 peak = peak.max(boosted.abs());
             }
@@ -1993,7 +2040,8 @@ mod quiet_pickup_tests {
         assert!(tail_rms > 0.035, "quiet speech boosted, rms={tail_rms}");
 
         let mut silent = vec![0.0f32; 640];
-        pickup.process(&mut silent);
+        let mut quiet_fresh = QuietPickup::default();
+        quiet_fresh.process(&mut silent);
         assert!(silent.iter().all(|s| *s == 0.0));
 
         let mut loud: Vec<f32> = (0..640)

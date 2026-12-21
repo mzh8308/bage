@@ -469,7 +469,11 @@ impl ApiClient {
 
 /// 热词 id 只允许字母、数字和连字符，免得拼进 URL 路径时被注入。
 fn check_hot_word_id(id: &str) -> Result<()> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Err(BsError::InvalidInput(format!("热词 id 非法: {id}")));
     }
     Ok(())

@@ -1087,49 +1087,70 @@ mod service {
         if pending.is_empty() {
             return;
         }
-        let Some(correction_id) = correction_id.map(str::trim).filter(|id| !id.is_empty()) else {
-            tracing::warn!(
-                words = ?pending,
-                "skipped NetEase auto hot-word suggestions without correction_id"
-            );
-            return;
-        };
-        match credentials
-            .client
-            .submit_suggestion_action(
-                &credentials.context,
-                &credentials.meta,
-                now_ms(),
-                correction_id,
-                "ACCEPTED",
-                &pending,
-            )
-            .await
-        {
-            Ok(resp) => {
-                if let Ok(mut guard) = seen.lock() {
-                    for word in &pending {
+        // 对齐官方流程：先调用 POST /api/v1/multi-hot-words 以 addSource="AUTO"
+        // 真正写入云端「自动识别」词库，再调用 suggestion-action 标记为 ACCEPTED。
+        // 逐词提交与官方一致，避免其中一个已存在热词导致整批失败。
+        let mut added = Vec::new();
+        for word in &pending {
+            match credentials
+                .client
+                .create_hot_words(
+                    &credentials.context,
+                    &credentials.meta,
+                    now_ms(),
+                    std::slice::from_ref(word),
+                    "AUTO",
+                )
+                .await
+            {
+                Ok(resp) => {
+                    if let Ok(mut guard) = seen.lock() {
                         guard.insert(word.clone());
                     }
+                    tracing::info!(%word, %resp, "created NetEase AUTO hot word");
+                    added.push(word.clone());
                 }
-                tracing::info!(
-                    correction_id,
-                    accepted = ?pending,
-                    %resp,
-                    "accepted NetEase auto hot-word suggestions"
-                );
-                #[cfg(target_os = "windows")]
-                crate::windows::bluetooth_notify::notify_hot_words_added(&pending);
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    correction_id,
-                    words = ?pending,
-                    "accept NetEase auto hot-word suggestions failed"
-                );
+                Err(error) => {
+                    tracing::warn!(%error, %word, "create NetEase AUTO hot word failed");
+                }
             }
         }
+        if added.is_empty() {
+            return;
+        }
+        if let Some(correction_id) = correction_id.map(str::trim).filter(|id| !id.is_empty()) {
+            match credentials
+                .client
+                .submit_suggestion_action(
+                    &credentials.context,
+                    &credentials.meta,
+                    now_ms(),
+                    correction_id,
+                    "ACCEPTED",
+                    &added,
+                )
+                .await
+            {
+                Ok(resp) => {
+                    tracing::info!(
+                        correction_id,
+                        accepted = ?added,
+                        %resp,
+                        "accepted NetEase auto hot-word suggestions"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        correction_id,
+                        words = ?added,
+                        "accept NetEase auto hot-word suggestions failed"
+                    );
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        crate::windows::bluetooth_notify::notify_hot_words_added(&added);
     }
 
     fn source_language() -> String {

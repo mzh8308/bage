@@ -33,6 +33,8 @@ pub const USAGE_OVERVIEW_PATH: &str = "/api/v1/usage/overview";
 pub const PERSONALIZATION_PATH: &str = "/api/v1/personalization";
 /// 热词列表（Observed）。
 pub const HOT_WORDS_PATH: &str = "/api/v1/hot-words";
+/// 批量/指定来源创建热词接口（Observed：支持 `addSource: "MANUAL" | "AUTO"`）。
+pub const MULTI_HOT_WORDS_PATH: &str = "/api/v1/multi-hot-words";
 /// 改字纠错上报接口前缀（Observed：`/api/v1/personalization/generations/{id}/correction`）。
 pub const GENERATION_CORRECTION_PREFIX: &str = "/api/v1/personalization/generations";
 /// 纠错热词建议处理接口前缀（Observed：`/api/v1/personalization/corrections/{id}/suggestion-action`）。
@@ -344,6 +346,37 @@ impl ApiClient {
             .query(&request.params)
             .header(reqwest::header::ACCEPT, "application/json")
             .json(&serde_json::json!({ "word": word }));
+        let body = self.send(self.apply_auth(builder), "热词接口").await?;
+        parse_envelope(&body)
+    }
+
+    /// 按来源批量创建热词：`POST /api/v1/multi-hot-words`，请求体为 JSON 数组
+    /// `[{"word": "...", "addSource": "AUTO" | "MANUAL"}]`（对齐官方 `create_hot_words`）。
+    pub async fn create_hot_words(
+        &self,
+        ctx: &SignContext,
+        meta: &RequestMeta,
+        now_ms: i64,
+        words: &[String],
+        add_source: &str,
+    ) -> Result<serde_json::Value> {
+        let request = TicketRequest::build(ctx, meta, now_ms)?;
+        let url = format!("{}{}", self.base_url, MULTI_HOT_WORDS_PATH);
+        let items: Vec<serde_json::Value> = words
+            .iter()
+            .map(|word| {
+                serde_json::json!({
+                    "word": word,
+                    "addSource": add_source,
+                })
+            })
+            .collect();
+        let builder = self
+            .http
+            .post(&url)
+            .query(&request.params)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&items);
         let body = self.send(self.apply_auth(builder), "热词接口").await?;
         parse_envelope(&body)
     }

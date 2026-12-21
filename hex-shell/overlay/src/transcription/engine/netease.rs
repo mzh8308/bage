@@ -260,7 +260,7 @@ mod service {
     };
     use bageshuo_rs::config::SettingsStore;
     use bageshuo_rs::protocol::ticket::{RequestMeta, SignContext, TicketResponse};
-    use bageshuo_rs::protocol::ws::{AUDIO_FRAME_BYTES, Operation, ServerEvent, StartPayload};
+    use bageshuo_rs::protocol::ws::{AUDIO_FRAME_BYTES, HotWordSuggestion, Operation, ServerEvent, StartPayload};
     use bageshuo_rs::realtime::RealtimeSession;
     use bageshuo_rs::BsError;
     use bageshuo_login::device::{detect_platform, device_imei};
@@ -898,25 +898,28 @@ mod service {
                         event = session.next_event() => match event {
                             Ok(Some(ServerEvent::HotWordSuggestions {
                                 correction_id,
+                                generation_id,
                                 suggestions,
                                 ..
                             })) => {
-                                let words: Vec<String> = suggestions
-                                    .into_iter()
-                                    .map(|s| s.word)
-                                    .filter(|w| !w.trim().is_empty())
-                                    .collect();
-                                if !words.is_empty() {
-                                    let correction_id = (!correction_id.trim().is_empty())
-                                        .then_some(correction_id);
-                                    let _ = http_jobs().send(HttpJob::AutoAddHotWords {
-                                        correction_id,
-                                        words,
-                                    });
-                                }
+                                dispatch_hot_word_suggestions(
+                                    correction_id,
+                                    generation_id,
+                                    suggestions,
+                                );
                             }
                             Ok(Some(_)) => {}
-                            Ok(None) | Err(_) => {
+                            Ok(None) => {
+                                tracing::info!(
+                                    "idle NetEase websocket closed by server while listening for hot-word suggestions"
+                                );
+                                warm = None;
+                            }
+                            Err(error) => {
+                                tracing::info!(
+                                    %error,
+                                    "idle NetEase websocket errored while listening for hot-word suggestions"
+                                );
                                 warm = None;
                             }
                         }
@@ -1352,8 +1355,42 @@ mod service {
 
     /// 服务端一个事件是不是终态：是就给出结果，不是就返回 `None`
     /// （`transcript` 顺手更新成最新的 `transcript.final`）。
+    fn dispatch_hot_word_suggestions(
+        correction_id: String,
+        generation_id: String,
+        suggestions: Vec<HotWordSuggestion>,
+    ) {
+        let words: Vec<String> = suggestions
+            .into_iter()
+            .map(|s| s.word)
+            .filter(|w| !w.trim().is_empty())
+            .collect();
+        tracing::info!(
+            %correction_id,
+            %generation_id,
+            words = ?words,
+            "received NetEase hot-word.suggestions"
+        );
+        if crate::labs::auto_hot_words() && !words.is_empty() {
+            let correction_id = (!correction_id.trim().is_empty()).then_some(correction_id);
+            let _ = http_jobs().send(HttpJob::AutoAddHotWords {
+                correction_id,
+                words,
+            });
+        }
+    }
+
     fn terminal(event: ServerEvent, transcript: &mut String) -> Option<Outcome<String>> {
         match event {
+            ServerEvent::HotWordSuggestions {
+                correction_id,
+                generation_id,
+                suggestions,
+                ..
+            } => {
+                dispatch_hot_word_suggestions(correction_id, generation_id, suggestions);
+                None
+            }
             ServerEvent::TranscriptFinal { text, .. } => {
                 *transcript = text;
                 None

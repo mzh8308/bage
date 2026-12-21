@@ -37,9 +37,11 @@ pub(crate) use service::{
     transcribe_whole, whisper_mode,
 };
 
-/// 小声拾音（`whisperMode`）的客户端音频处理：噪声门 + 自适应增益 + 软限幅。
-/// 每 40 ms（640 采样）估一次能量，低于门限直接压低，高于门限把音量拉到
-/// 目标 RMS；增益按块平滑，避免呼吸噪声被突然放大。实时流与整段补传共用。
+/// 小声拾音（`whisperMode`）的客户端音频处理：去直流 + 软拐点自适应增益 + 软限幅。
+///
+/// 不使用硬噪声门衰减（避免把低声字词或轻声辅音误切掉），而是对极静底噪保持
+/// 1x 增益，对轻声人声快速平滑拉升至目标 RMS，并用软限幅防止突发大声削波。
+/// 实时流、整段补传与浮窗声波电平共用同一套增益曲线。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) struct QuietPickup {
     gain: f32,
@@ -53,28 +55,96 @@ impl Default for QuietPickup {
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl QuietPickup {
-    const TARGET_RMS: f32 = 0.08;
-    const NOISE_FLOOR: f32 = 0.0015;
-    const MAX_GAIN: f32 = 12.0;
+    const TARGET_RMS: f32 = 0.12;
+    /// 纯设备静音底噪（约 -70.5 dBFS），低于此值保持 1x 不放大也不静音。
+    const SILENCE_FLOOR: f32 = 0.0003;
+    /// 轻声人声拐点（约 -58.4 dBFS），其间平滑过渡到完整 AGC。
+    const SPEECH_KNEE: f32 = 0.0012;
+    const MAX_GAIN: f32 = 24.0;
+
+    fn target_gain(rms: f32) -> f32 {
+        if rms <= Self::SILENCE_FLOOR {
+            1.0
+        } else if rms < Self::SPEECH_KNEE {
+            let t = (rms - Self::SILENCE_FLOOR) / (Self::SPEECH_KNEE - Self::SILENCE_FLOOR);
+            let full = (Self::TARGET_RMS / Self::SPEECH_KNEE).clamp(1.0, Self::MAX_GAIN);
+            1.0 + (full - 1.0) * t
+        } else {
+            (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN)
+        }
+    }
+
+    fn step_gain(&mut self, rms: f32) -> f32 {
+        let target = Self::target_gain(rms);
+        let rate = if target > self.gain { 0.55 } else { 0.08 };
+        self.gain += (target - self.gain) * rate;
+        self.gain
+    }
+
+    #[inline]
+    fn soft_limit(sample: f32) -> f32 {
+        const KNEE: f32 = 0.85;
+        let abs = sample.abs();
+        if abs <= KNEE {
+            sample
+        } else {
+            let excess = (abs - KNEE) / (1.0 - KNEE);
+            let limited = KNEE + (1.0 - KNEE) * excess.tanh();
+            sample.signum() * limited.min(1.0)
+        }
+    }
 
     pub(crate) fn process(&mut self, samples: &mut [f32]) {
         for block in samples.chunks_mut(FRAME_SAMPLES) {
             if block.is_empty() {
                 continue;
             }
-            let energy: f32 = block.iter().map(|sample| sample * sample).sum();
-            let rms = (energy / block.len() as f32).sqrt();
-            let target = if rms < Self::NOISE_FLOOR {
-                0.15
-            } else {
-                (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN)
-            };
-            let rate = if target > self.gain { 0.25 } else { 0.08 };
-            self.gain += (target - self.gain) * rate;
+            let len = block.len() as f32;
+            let mean = block.iter().sum::<f32>() / len;
+            let energy: f32 = block
+                .iter()
+                .map(|sample| {
+                    let centered = sample - mean;
+                    centered * centered
+                })
+                .sum();
+            let rms = (energy / len).sqrt();
+            let gain = self.step_gain(rms);
             for sample in block.iter_mut() {
-                *sample = (*sample * self.gain).clamp(-1.0, 1.0);
+                *sample = Self::soft_limit((*sample - mean) * gain);
             }
         }
+    }
+
+    /// 零堆分配计算经小声拾音增益后的 `(average_rms, peak)`，供听写浮窗声波显示。
+    pub(crate) fn meter(&mut self, samples: &[f32]) -> Option<(f32, f32)> {
+        if samples.is_empty() {
+            return None;
+        }
+        let mut sum_of_squares = 0.0_f32;
+        let mut peak = 0.0_f32;
+        for block in samples.chunks(FRAME_SAMPLES) {
+            if block.is_empty() {
+                continue;
+            }
+            let len = block.len() as f32;
+            let mean = block.iter().sum::<f32>() / len;
+            let energy: f32 = block
+                .iter()
+                .map(|sample| {
+                    let centered = sample - mean;
+                    centered * centered
+                })
+                .sum();
+            let rms = (energy / len).sqrt();
+            let gain = self.step_gain(rms);
+            for sample in block {
+                let boosted = Self::soft_limit((*sample - mean) * gain);
+                sum_of_squares += boosted * boosted;
+                peak = peak.max(boosted.abs());
+            }
+        }
+        Some(((sum_of_squares / samples.len() as f32).sqrt(), peak))
     }
 }
 
@@ -439,12 +509,23 @@ mod service {
         }
     }
 
-    /// 小声拾音：识别前先放大小声说话并压低底噪；默认关。
+    static WHISPER_MODE: OnceLock<AtomicBool> = OnceLock::new();
+
+    fn whisper_mode_cell() -> &'static AtomicBool {
+        WHISPER_MODE.get_or_init(|| {
+            AtomicBool::new(
+                bool_at(&saved_settings(), &["settings", "whisperMode"]).unwrap_or(false),
+            )
+        })
+    }
+
+    /// 小声拾音：识别前先放大小声说话；内存缓存避免每帧读盘。默认关。
     pub(crate) fn whisper_mode() -> bool {
-        bool_at(&saved_settings(), &["settings", "whisperMode"]).unwrap_or(false)
+        whisper_mode_cell().load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_whisper_mode(on: bool) {
+        whisper_mode_cell().store(on, Ordering::Relaxed);
         write_setting_bool("whisperMode", on);
     }
 

@@ -3,10 +3,10 @@
     "source": "https://iau-json-store.youdao.com/api/v1/runtime/projects/bageshuo/items?key=changelog",
     "page": "https://bug.youdao.com/#/changelog",
     "windows": {
-      "latest_version": "1.3.1",
-      "latest_date": "2026-12-07",
-      "latest_title": "叭妹上线与历史记录优化",
-      "count": 19
+      "latest_version": "1.3.2",
+      "latest_date": "2026-12-15",
+      "latest_title": "麦克风切换与弱网录音优化",
+      "count": 20
     }
   },
   "installer": {

@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 460f212..b035fff 100644
+index c6bd160..2b4dbe0 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -15,7 +15,7 @@ repository = "https://github.com/anomalyco/hex"
@@ -53,10 +53,10 @@ index 9fff7a9..3326c61 100644
                      &model,
                      &canceled,
 diff --git a/src/transcription/engine.rs b/src/transcription/engine.rs
-index 070d338..70742b9 100644
+index 5fed41d..79e662f 100644
 --- a/src/transcription/engine.rs
 +++ b/src/transcription/engine.rs
-@@ -17,6 +17,7 @@ mod pause_chunks;
+@@ -18,6 +18,7 @@ mod pause_chunks;
  mod pause_seams;
  mod slot;
  mod streaming;
@@ -64,7 +64,7 @@ index 070d338..70742b9 100644
  mod yielding;
  
  pub(crate) use held_model::{
-@@ -625,7 +626,8 @@ impl TranscriptionEngine {
+@@ -624,7 +625,8 @@ impl TranscriptionEngine {
          }
          let partials = (self.live_text)().then(Partials::default);
          let held = self.held.lock().unwrap_or_else(|error| error.into_inner());
@@ -74,7 +74,7 @@ index 070d338..70742b9 100644
          let streams_terms = held
              .selection()
              .is_some_and(|s| crate::dictation::vocabulary::streams_terms_for(s.model));
-@@ -667,6 +669,9 @@ impl TranscriptionEngine {
+@@ -666,6 +668,9 @@ impl TranscriptionEngine {
      /// parked). Sends zero commands until a long dictation crosses a natural
      /// pause, so short dictations take the single-clip path untouched.
      pub fn begin_pause_chunks(&self) -> Option<PauseChunks> {
@@ -84,7 +84,7 @@ index 070d338..70742b9 100644
          let selection = self.held_selection()?;
          let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
          Some(PauseChunks::new(
-@@ -705,10 +710,12 @@ impl TranscriptionEngine {
+@@ -704,10 +709,12 @@ impl TranscriptionEngine {
  
      /// Whether the loaded model (or parked model) can stream on its device.
      pub(crate) fn streams(&self) -> bool {
@@ -101,7 +101,7 @@ index 070d338..70742b9 100644
      }
  
      /// Finishes a capture with its complete 16 kHz clip. Without a stream,
-@@ -989,6 +996,10 @@ fn recording() -> bool {
+@@ -988,6 +995,10 @@ fn recording() -> bool {
  }
  
  fn reload_if_parked<'a>(slot: &'a mut ModelSlot, held: &Held) -> Option<&'a mut Model> {
@@ -112,7 +112,7 @@ index 070d338..70742b9 100644
      if let Some(selection) = slot.reload_target() {
          let started = Instant::now();
          match reload(&selection) {
-@@ -1249,6 +1260,11 @@ impl Worker {
+@@ -1248,6 +1259,11 @@ impl Worker {
                      }
                  }
                  Command::Reload { selection, reply } => {
@@ -124,7 +124,7 @@ index 070d338..70742b9 100644
                      self.chunk_cache = None;
                      tracing::info!(model = ?selection.model, "replacing the speech model in place");
                      // Drop the running model first so its GPU memory is free
-@@ -1388,6 +1404,10 @@ impl Worker {
+@@ -1337,6 +1353,10 @@ impl Worker {
          commands: &Receiver<Command>,
          next: &mut VecDeque<Command>,
      ) {
@@ -135,7 +135,7 @@ index 070d338..70742b9 100644
          let options = self
              .model()
              .and_then(|model| model.stream_options().cloned());
-@@ -1530,6 +1550,79 @@ impl Worker {
+@@ -1479,6 +1499,79 @@ impl Worker {
          }
      }
  
@@ -215,7 +215,7 @@ index 070d338..70742b9 100644
      fn offline(
          &mut self,
          clip: Vec<f32>,
-@@ -1539,6 +1632,19 @@ impl Worker {
+@@ -1488,6 +1581,19 @@ impl Worker {
          job: Job,
      ) {
          self.running.enter(&job.cancel);
@@ -236,10 +236,10 @@ index 070d338..70742b9 100644
              let reason = match self.slot.reload_error() {
                  Some(error) => format!("the speech model could not be reloaded: {error}"),
 diff --git a/src/transcription/local_transcriber.rs b/src/transcription/local_transcriber.rs
-index deb5425..ce9e5b4 100644
+index 24fc589..0d30ce5 100644
 --- a/src/transcription/local_transcriber.rs
 +++ b/src/transcription/local_transcriber.rs
-@@ -415,6 +415,12 @@ impl LocalTranscriber {
+@@ -428,6 +428,12 @@ impl LocalTranscriber {
  
      fn load_where(selection: &TranscriptionSelection, canceled: &AtomicBool) -> Result<Self> {
          check_canceled(canceled)?;
@@ -273,10 +273,10 @@ index 8b1e44e..3b926db 100644
      let verified = if model.runtime.is_gguf() {
          is_verified(model)
 diff --git a/src/transcription/service.rs b/src/transcription/service.rs
-index 8709104..4be4fbd 100644
+index 93b960b..326b21d 100644
 --- a/src/transcription/service.rs
 +++ b/src/transcription/service.rs
-@@ -382,6 +382,11 @@ fn prepare(
+@@ -383,6 +383,11 @@ fn prepare(
      selection: &TranscriptionSelection,
      canceled: &Arc<AtomicBool>,
  ) -> std::result::Result<(), TranscriptionServiceError> {
@@ -288,7 +288,7 @@ index 8709104..4be4fbd 100644
      if let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared()
          && engine.holds(selection)
      {
-@@ -501,6 +506,11 @@ fn transcribe(
+@@ -502,6 +507,11 @@ fn transcribe(
      timings: TimestampLevel,
  ) -> std::result::Result<Transcript, TranscriptionServiceError> {
      check_canceled(canceled)?;
@@ -298,10 +298,10 @@ index 8709104..4be4fbd 100644
 +        return netease(&clip, canceled, timings);
 +    }
      let mut samples = clip.samples;
-     if heard_nothing(selection, &samples, timings) {
-         return Ok(Transcript::default());
-@@ -535,6 +545,26 @@ fn transcribe(
-     Ok(transcript)
+     let hearing = hearing(selection, &samples, timings);
+     if hearing == Hearing::Silence {
+@@ -537,6 +547,26 @@ fn transcribe(
+     Ok(kept(hearing, transcript))
  }
  
 +/// 网易内核的一次整段识别：云端不给时间戳，要了就按模型给不了处理。
@@ -326,7 +326,7 @@ index 8709104..4be4fbd 100644
 +
  /// Whether a GGUF clip holds only silence, as a long GGUF clip's silent
  /// chunks are skipped: models invent text for silence (#1194) or run to their
- /// generation cap (#968). Only an installed speech detector is asked, so a
+ /// generation cap (#968). Speech over steady background noise the detector
 diff --git a/src/windows/app.rs b/src/windows/app.rs
 index 1998d8f..552e868 100644
 --- a/src/windows/app.rs
@@ -344,7 +344,7 @@ index 1998d8f..552e868 100644
          if host.settings.enable_on_launch {
              if host.setup_done() {
 diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
-index 159bab6..cb4826f 100644
+index 70a877a..eeb8f12 100644
 --- a/src/windows/dictation.rs
 +++ b/src/windows/dictation.rs
 @@ -249,7 +249,10 @@ pub fn run(
@@ -359,7 +359,7 @@ index 159bab6..cb4826f 100644
          None
      } else {
          Some(LocalTranscriber::load(selection)?)
-@@ -482,7 +485,9 @@ pub fn run(
+@@ -484,7 +487,9 @@ pub fn run(
                  };
                  emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
              }

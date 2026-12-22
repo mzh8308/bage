@@ -212,61 +212,11 @@ index abe1d8d..7c7cd8f 100644
 +        .into(),
 +    ]
  }
-diff --git a/src/rune_ui/general/page.rs b/src/rune_ui/general/page.rs
-index ab1314d..e458aab 100644
---- a/src/rune_ui/general/page.rs
-+++ b/src/rune_ui/general/page.rs
-@@ -19,9 +19,43 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-     content = content
-         .child(basics(ui, p, layer))
-         .child(crate::rune_ui::agent_card::section(ui, p));
-+    let mut audio_rows = audio(ui, p, layer);
-+    let mut dictation_rows = dictation(ui, p, layer);
-+    if crate::transcription::engine::netease::ui_enabled() {
-+        fn row_key(row: &CardRow) -> &str {
-+            match row {
-+                CardRow::Shown(el) => el.key_ref().unwrap_or(""),
-+                CardRow::Folding { key, .. } => key,
-+            }
-+        }
-+        if let Some(pos) = audio_rows
-+            .iter()
-+            .position(|row| row_key(row) == "avoid-bluetooth-microphone")
-+        {
-+            audio_rows.splice((pos + 1)..(pos + 1), netease_account::audio_rows(p));
-+        } else {
-+            audio_rows.extend(netease_account::audio_rows(p));
-+        }
-+        if let Some(pos) = dictation_rows
-+            .iter()
-+            .position(|row| row_key(row) == "indicator")
-+        {
-+            let text_rows = netease_account::dictation_rows(p);
-+            let inserted = text_rows.len();
-+            dictation_rows.splice(pos..pos, text_rows);
-+            let after_indicator = pos + inserted + 1;
-+            dictation_rows.splice(
-+                after_indicator..after_indicator,
-+                netease_account::hud_rows(p),
-+            );
-+        } else {
-+            dictation_rows.extend(netease_account::dictation_rows(p));
-+            dictation_rows.extend(netease_account::hud_rows(p));
-+        }
-+    }
-     for (key, title, rows) in [
--        ("audio", tr("Audio"), audio(ui, p, layer)),
--        ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
-+        ("audio", tr("Audio"), audio_rows),
-+        ("more-dictation", tr("Dictation"), dictation_rows),
-         ("output", tr("Pasting"), pasting(ui, p)),
-     ] {
-         if !rows.is_empty() {
 diff --git a/src/rune_ui/general/page_v2.rs b/src/rune_ui/general/page_v2.rs
-index 413c8fd..c2a92a4 100644
+index 0a83dff..5df5762 100644
 --- a/src/rune_ui/general/page_v2.rs
 +++ b/src/rune_ui/general/page_v2.rs
-@@ -47,6 +47,7 @@ const GROUPS: &[(&str, &[&str])] = &[
+@@ -35,6 +35,7 @@ const GROUPS: &[(&str, &[&str])] = &[
              "dictation-mic",
              "airpods",
              "avoid-bluetooth-microphone",
@@ -274,7 +224,7 @@ index 413c8fd..c2a92a4 100644
              "microphone-mode",
          ],
      ),
-@@ -60,6 +61,11 @@ const GROUPS: &[(&str, &[&str])] = &[
+@@ -48,6 +49,11 @@ const GROUPS: &[(&str, &[&str])] = &[
              "your-languages",
              "transcription",
              "speech-engine",
@@ -286,7 +236,7 @@ index 413c8fd..c2a92a4 100644
              "input-source",
          ],
      ),
-@@ -71,6 +77,7 @@ const GROUPS: &[(&str, &[&str])] = &[
+@@ -59,6 +65,7 @@ const GROUPS: &[(&str, &[&str])] = &[
          "while-dictating",
          &[
              "indicator",
@@ -294,7 +244,7 @@ index 413c8fd..c2a92a4 100644
              "sound-set",
              "while-dictating",
              "recording-duck-volume",
-@@ -158,6 +165,11 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+@@ -127,6 +134,11 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
      let mut all: Vec<CardRow> = basics_rows(ui, p, layer);
      all.extend(audio(ui, p, layer));
      all.extend(dictation(ui, p, layer));

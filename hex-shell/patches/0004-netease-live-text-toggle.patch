@@ -1,5 +1,5 @@
 diff --git a/src/labs/gates.rs b/src/labs/gates.rs
-index 306592b..ea21712 100644
+index 43142d2..99658bd 100644
 --- a/src/labs/gates.rs
 +++ b/src/labs/gates.rs
 @@ -6,8 +6,7 @@ use super::*;

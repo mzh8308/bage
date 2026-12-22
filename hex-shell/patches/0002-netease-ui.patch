@@ -1,8 +1,8 @@
 diff --git a/src/desktop/i18n.rs b/src/desktop/i18n.rs
-index ebd500d..56308a0 100644
+index 730ca7a..2b2e06b 100644
 --- a/src/desktop/i18n.rs
 +++ b/src/desktop/i18n.rs
-@@ -56,6 +56,7 @@ mod meetings;
+@@ -58,6 +58,7 @@ mod meetings;
  mod menu;
  mod middle_mouse;
  mod model_switch;
@@ -10,14 +10,14 @@ index ebd500d..56308a0 100644
  pub(crate) mod numbers;
  mod onboarding;
  mod only_my_languages;
-@@ -418,6 +419,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
+@@ -429,6 +430,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
          toggle_stop_immediately::TRANSLATIONS,
          hide_unanswered_invites::TRANSLATIONS,
          translate_lab::TRANSLATIONS,
 +        netease_account::TRANSLATIONS,
          local_ocr::TRANSLATIONS,
+         recording_hud::TRANSLATIONS,
      ];
-     TABLES.iter().flat_map(|table| table.iter())
 diff --git a/src/desktop/i18n/netease_account.rs b/src/desktop/i18n/netease_account.rs
 new file mode 100644
 index 0000000..fe4f8ba
@@ -76,10 +76,10 @@ index 0000000..fe4f8ba
 +    ("Switch account", "Hesabı değiştir"),
 +];
 diff --git a/src/desktop/i18n/screenshots.rs b/src/desktop/i18n/screenshots.rs
-index 5d64bd6..8f0d34d 100644
+index 027e3ac..5de09c0 100644
 --- a/src/desktop/i18n/screenshots.rs
 +++ b/src/desktop/i18n/screenshots.rs
-@@ -54,6 +54,7 @@ pub(super) fn entries(
+@@ -57,6 +57,7 @@ pub(super) fn entries(
              super::last_session::FRENCH,
              super::speaker_names::FRENCH,
              super::model_switch::FRENCH,
@@ -87,7 +87,7 @@ index 5d64bd6..8f0d34d 100644
              super::confirm_cancel::FRENCH,
              super::chinese_output::FRENCH,
              super::cohere_v2::FRENCH,
-@@ -124,6 +125,7 @@ pub(super) fn entries(
+@@ -131,6 +132,7 @@ pub(super) fn entries(
              super::last_session::PORTUGUESE,
              super::speaker_names::PORTUGUESE,
              super::model_switch::PORTUGUESE,
@@ -95,7 +95,7 @@ index 5d64bd6..8f0d34d 100644
              super::confirm_cancel::PORTUGUESE,
              super::chinese_output::PORTUGUESE,
              super::cohere_v2::PORTUGUESE,
-@@ -194,6 +196,7 @@ pub(super) fn entries(
+@@ -205,6 +207,7 @@ pub(super) fn entries(
              super::last_session::RUSSIAN,
              super::speaker_names::RUSSIAN,
              super::model_switch::RUSSIAN,
@@ -103,7 +103,7 @@ index 5d64bd6..8f0d34d 100644
              super::confirm_cancel::RUSSIAN,
              super::chinese_output::RUSSIAN,
              super::cohere_v2::RUSSIAN,
-@@ -264,6 +267,7 @@ pub(super) fn entries(
+@@ -279,6 +282,7 @@ pub(super) fn entries(
              super::last_session::HUNGARIAN,
              super::speaker_names::HUNGARIAN,
              super::model_switch::HUNGARIAN,
@@ -111,7 +111,7 @@ index 5d64bd6..8f0d34d 100644
              super::confirm_cancel::HUNGARIAN,
              super::chinese_output::HUNGARIAN,
              super::cohere_v2::HUNGARIAN,
-@@ -334,6 +338,7 @@ pub(super) fn entries(
+@@ -353,6 +357,7 @@ pub(super) fn entries(
              super::last_session::TURKISH,
              super::speaker_names::TURKISH,
              super::model_switch::TURKISH,
@@ -120,7 +120,7 @@ index 5d64bd6..8f0d34d 100644
              super::chinese_output::TURKISH,
              super::cohere_v2::TURKISH,
 diff --git a/src/history.rs b/src/history.rs
-index 132e045..66991ae 100644
+index 44b5e95..54c7fec 100644
 --- a/src/history.rs
 +++ b/src/history.rs
 @@ -250,6 +250,9 @@ pub struct HistoryDraft {
@@ -133,22 +133,8 @@ index 132e045..66991ae 100644
      let selection = crate::transcription::engine::TranscriptionEngine::shared()
          .and_then(|engine| engine.held_selection())
          .unwrap_or_else(|| crate::app_settings::transcription_selection().1);
-diff --git a/src/rune_ui/agent_card.rs b/src/rune_ui/agent_card.rs
-index 0a704d9..a5b1513 100644
---- a/src/rune_ui/agent_card.rs
-+++ b/src/rune_ui/agent_card.rs
-@@ -387,6 +387,9 @@ pub(super) fn poll(ui: &mut Ui, clock: f64, _tx: &mut Tx) -> bool {
- /// The section: its label with the install or the status on its line, then
- /// the card of prompts.
- pub(super) fn section(ui: &Ui, p: Paint) -> El {
-+    if crate::transcription::engine::netease::ui_enabled() {
-+        return rune::el();
-+    }
-     let state = &ui.agent_card;
-     let prompts = Prompt::ALL
-         .into_iter()
 diff --git a/src/rune_ui/agent_card/tutorial.rs b/src/rune_ui/agent_card/tutorial.rs
-index 27e267c..7752f30 100644
+index 26e6d47..6f43156 100644
 --- a/src/rune_ui/agent_card/tutorial.rs
 +++ b/src/rune_ui/agent_card/tutorial.rs
 @@ -25,6 +25,9 @@ pub(in crate::rune_ui) fn first_row_key(ui: &Ui) -> &'static str {
@@ -162,10 +148,10 @@ index 27e267c..7752f30 100644
      let (title, rows) = if tutorial_done(ui) {
          (tr("Agents"), done_rows(ui, p))
 diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
-index 2f318f8..5b57c3f 100644
+index a668919..8ca9a04 100644
 --- a/src/rune_ui/general.rs
 +++ b/src/rune_ui/general.rs
-@@ -28,6 +28,7 @@ use crate::desktop::onboarding::PermissionKind;
+@@ -27,6 +27,7 @@ use crate::desktop::onboarding::PermissionKind;
  use crate::transcription::models as transcription_models;
  
  pub(in crate::rune_ui) mod chinese;
@@ -173,7 +159,7 @@ index 2f318f8..5b57c3f 100644
  mod model_switch;
  pub(in crate::rune_ui) mod my_languages;
  mod page;
-@@ -147,6 +148,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -141,6 +142,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
              rows.push(row.into());
          }
      }
@@ -181,15 +167,15 @@ index 2f318f8..5b57c3f 100644
      rows.push(language_row(ui, p, layer).into());
      rows.extend(chinese::rows(ui, p, layer));
      rows.extend(my_languages::rows(ui, p, layer));
-@@ -749,6 +751,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -708,6 +710,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
      let vocabulary_note = vocabulary_note
          .as_deref()
-         .or(v2.then(|| tr("Names and terms Hex should spell your way")));
+         .or(Some(tr("Names and terms Hex should spell your way")));
 +    if !crate::transcription::engine::netease::ui_enabled() {
      rows.push(
          icon_row(
              p,
-@@ -767,6 +770,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -726,6 +729,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
          )
          .into(),
      );
@@ -197,7 +183,7 @@ index 2f318f8..5b57c3f 100644
      // Labs › Switch model with keyboard language: its mappings, while on,
      // under a row naming the lab, as Calendars heads the meetings under it.
      if ui.platform.caps.keyboard_model_switching {
-@@ -832,7 +836,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -783,7 +787,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
      }
      // macOS runs its models on Metal or Apple's speech engine.
      #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -205,7 +191,7 @@ index 2f318f8..5b57c3f 100644
 +    if ui.platform.caps.os != super::platform::Os::Macos && !crate::transcription::engine::netease::ui_enabled() {
          rows.push(speech_engine_row(ui, p, layer));
      }
-     if v2 {
+     rows.push(page_v2::indicator_row(ui, p, layer));
 diff --git a/src/rune_ui/general/netease_account.rs b/src/rune_ui/general/netease_account.rs
 new file mode 100644
 index 0000000..e4348df
@@ -256,12 +242,12 @@ index 0000000..e4348df
 +    .into()
 +}
 diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
-index 3e7965c..98b975d 100644
+index 0d307cd..8e8153c 100644
 --- a/src/rune_ui/labs.rs
 +++ b/src/rune_ui/labs.rs
 @@ -47,6 +47,10 @@ pub(super) static LABS_ICON: Icon = Icon {
  
- /// Screenshots shares Annotate's slot in the combined Capture pane.
+ /// Capture holds screenshots, recording, and Annotate in one pane.
  pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
 +    if crate::transcription::engine::netease::ui_enabled() {
 +        // 网易版只留通用和历史记录：输出、会议、Annotate、快捷键都随本地模型或编程助手走。
@@ -289,37 +275,28 @@ index 2d4ee79..10a6a55 100644
      // and any rewrite, before the transformations below.
      if ui.settings.labs.dictation_style {
 diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
-index c5c663c..ae7f78a 100644
+index 44a0bde..9be07b6 100644
 --- a/src/rune_ui/sidebar.rs
 +++ b/src/rune_ui/sidebar.rs
-@@ -367,12 +367,18 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
+@@ -304,8 +304,13 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
              }
          },
      );
 -    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
--    // Labs › New settings window: Labs goes last, as in the design.
--    let mut tail = [labs_slot, whats_new];
--    if p.rows_v2 {
--        tail.reverse();
--    }
+-    let tail = [whats_new, labs_slot];
 +    // 网易版没有实验室和新功能入口：侧栏只列 main_panes 里的通用与历史记录。
 +    let tail: Vec<El> = if crate::transcription::engine::netease::ui_enabled() {
 +        Vec::new()
 +    } else {
 +        let whats_new = pane_slot(ui, p, Pane::WhatsNew);
-+        // Labs › New settings window: Labs goes last, as in the design.
-+        let mut tail = vec![labs_slot, whats_new];
-+        if p.rows_v2 {
-+            tail.reverse();
-+        }
-+        tail
++        vec![whats_new, labs_slot]
 +    };
      let nav = lists::source_list(col().key("nav"))
          .children(
              labs::main_panes(ui)
-@@ -665,7 +671,9 @@ const OPENCODE_URL: &str = "https://opencode.ai";
- /// processing off does not show it at all. Labs › New settings window sets
- /// the whole line alike.
+@@ -527,7 +532,9 @@ const OPENCODE_URL: &str = "https://opencode.ai";
+ /// The credit at the foot of the sidebar: the whole line is the link, and an
+ /// organization that locks OpenCode processing off does not show it at all.
  fn built_with_opencode(p: Paint) -> Option<El> {
 -    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
 +    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing)
@@ -328,7 +305,7 @@ index c5c663c..ae7f78a 100644
          return None;
      }
      let c = &p.k.c;
-@@ -724,7 +732,8 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
+@@ -580,7 +587,8 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
  
  /// Published releases can link to their notes; test builds keep their badge.
  fn version_line(ui: &Ui, p: Paint, version: El) -> El {
@@ -358,7 +335,7 @@ index 552e868..b7554d3 100644
                  self.manual_choice();
                  self.checking = false;
 diff --git a/src/windows/rune.rs b/src/windows/rune.rs
-index c61120d..745717a 100644
+index 22a6d11..2dff12e 100644
 --- a/src/windows/rune.rs
 +++ b/src/windows/rune.rs
 @@ -76,6 +76,8 @@ pub(crate) enum Request {
@@ -370,7 +347,7 @@ index c61120d..745717a 100644
      /// Labs › Model switch shortcut, or `hex model switch`: swap the
      /// dictation model with the saved other one, installed only.
      SwapModel,
-@@ -731,18 +733,27 @@ impl crate::control::host::Host for WindowsControl {
+@@ -762,19 +764,28 @@ fn screen_recording_tray(settings: &AppSettings) -> Option<ScreenRecordingTray>
  
  /// What the tray shows for what the runtime published.
  fn tray_view_for(published: &Published, dictation_audio: Option<bool>) -> TrayView {
@@ -383,6 +360,7 @@ index c61120d..745717a 100644
 +            crate::meeting::runtime::tray_state()
 +        },
          dictation_audio,
+         screen_recording: screen_recording_tray(&published.settings),
          ..TrayView::new(
              published.listener.running,
              published.state,

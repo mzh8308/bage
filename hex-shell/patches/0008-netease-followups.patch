@@ -69,10 +69,10 @@ index fefed87..f3d44d1 100644
      fn default_screenshots_folder_lives_under_pictures_hex() {
          let dir = screenshots_dir();
 diff --git a/src/app_settings.rs b/src/app_settings.rs
-index fcedad8..72600bc 100644
+index e6caf4b..ccdd411 100644
 --- a/src/app_settings.rs
 +++ b/src/app_settings.rs
-@@ -485,6 +485,7 @@ const MIGRATIONS: &[&str] = &[
+@@ -471,6 +471,7 @@ const MIGRATIONS: &[&str] = &[
      MEETING_RETENTION_DEFAULT_MIGRATION,
      MEETING_SUMMARIES_MIGRATION,
      MEETING_LABS_SETTINGS_MIGRATION,
@@ -81,7 +81,7 @@ index fcedad8..72600bc 100644
      SCREENSHOT_TIMER_DEFAULT_MIGRATION,
      SCREENSHOT_FREEZE_MIGRATION,
 diff --git a/src/app_settings/persistence.rs b/src/app_settings/persistence.rs
-index 66d0c3d..9835566 100644
+index 4604095..eac9d03 100644
 --- a/src/app_settings/persistence.rs
 +++ b/src/app_settings/persistence.rs
 @@ -19,6 +19,10 @@ use sha2::{Digest, Sha256};
@@ -108,7 +108,7 @@ index 66d0c3d..9835566 100644
          settings.normalize_transcription_recents();
          settings
              .keyboard_model_switching
-@@ -805,3 +815,33 @@ fn backup(path: &Path, data: &[u8]) -> Result<()> {
+@@ -804,3 +814,33 @@ fn backup(path: &Path, data: &[u8]) -> Result<()> {
  
  #[cfg(test)]
  mod tests;

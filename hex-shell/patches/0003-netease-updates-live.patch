@@ -1,5 +1,5 @@
 diff --git a/src/labs/gates.rs b/src/labs/gates.rs
-index ea21712..306592b 100644
+index 99658bd..43142d2 100644
 --- a/src/labs/gates.rs
 +++ b/src/labs/gates.rs
 @@ -6,7 +6,8 @@ use super::*;
@@ -13,21 +13,18 @@ index ea21712..306592b 100644
  
  /// A shorter lookahead for live text, so its words appear sooner (Parakeet
 diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
-index 5b57c3f..233d281 100644
+index 8ca9a04..a6e01b3 100644
 --- a/src/rune_ui/general.rs
 +++ b/src/rune_ui/general.rs
-@@ -1099,9 +1099,9 @@ pub(super) fn application(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow
+@@ -1016,7 +1016,7 @@ pub(super) fn application(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow
          },
          layer,
      ));
--    if s::updates_itself(ui) && v2 {
-+    if !crate::transcription::engine::netease::ui_enabled() && s::updates_itself(ui) && v2 {
+-    if s::updates_itself(ui) {
++    if !crate::transcription::engine::netease::ui_enabled() && s::updates_itself(ui) {
          rows.push(page_v2::dev_builds_row(ui, p));
--    } else if s::updates_itself(ui) {
-+    } else if !crate::transcription::engine::netease::ui_enabled() && s::updates_itself(ui) {
-         let shown = settings
-             .updates
-             .channel
+     }
+     rows
 diff --git a/src/updater.rs b/src/updater.rs
 index 8b2e2bd..7aea2be 100644
 --- a/src/updater.rs

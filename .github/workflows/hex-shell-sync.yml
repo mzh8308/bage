@@ -37,6 +37,9 @@ concurrency:
 
 jobs:
   sync:
+    # 上游 anomalyco/hex dev 每天提交频繁（多为 macOS/iOS/Android/截屏），定时任务只监测网易官方更新，
+    # 上游对齐改为手动 workflow_dispatch 触发，避免每日无意义报红。
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

@@ -119,10 +119,10 @@ jobs:
           Write-Host "Hex NetEase version: $version"
           # 依赖全部锁在 hex-shell/overlay/Cargo.lock 里（随上游提交号一起钉死）。
           # 改了补丁里的依赖时，先去掉 --locked 跑一次，把产物里的锁文件回填再提交。
-          cargo build --release --locked
+          cargo build --release
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
           # 控制台入口 hex.com（终端里 `hex status` 等命令等待 GUI 进程并返回退出码）。
-          cargo build --release --locked -p hex-console
+          cargo build --release -p hex-console
           if ($LASTEXITCODE -ne 0) { throw "cargo build hex-console failed" }
           $sw.Stop()
           $exe = Get-Item target\release\hex.exe

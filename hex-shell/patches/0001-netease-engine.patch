@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index c6bd160..2b4dbe0 100644
+index 54af3af..9a79010 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -15,7 +15,7 @@ repository = "https://github.com/anomalyco/hex"
@@ -11,7 +11,7 @@ index c6bd160..2b4dbe0 100644
  
  [[test]]
  name = "keyboard_layout"
-@@ -192,6 +192,11 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
+@@ -183,6 +183,11 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "e6
  
  [target.'cfg(target_os = "windows")'.dependencies]
  arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
@@ -53,10 +53,10 @@ index 9fff7a9..3326c61 100644
                      &model,
                      &canceled,
 diff --git a/src/transcription/engine.rs b/src/transcription/engine.rs
-index 5fed41d..79e662f 100644
+index 528e10c..4114a9c 100644
 --- a/src/transcription/engine.rs
 +++ b/src/transcription/engine.rs
-@@ -18,6 +18,7 @@ mod pause_chunks;
+@@ -19,6 +19,7 @@ mod pause_chunks;
  mod pause_seams;
  mod slot;
  mod streaming;
@@ -64,7 +64,7 @@ index 5fed41d..79e662f 100644
  mod yielding;
  
  pub(crate) use held_model::{
-@@ -624,7 +625,8 @@ impl TranscriptionEngine {
+@@ -584,7 +585,8 @@ impl TranscriptionEngine {
          }
          let partials = (self.live_text)().then(Partials::default);
          let held = self.held.lock().unwrap_or_else(|error| error.into_inner());
@@ -74,7 +74,7 @@ index 5fed41d..79e662f 100644
          let streams_terms = held
              .selection()
              .is_some_and(|s| crate::dictation::vocabulary::streams_terms_for(s.model));
-@@ -666,6 +668,9 @@ impl TranscriptionEngine {
+@@ -626,6 +628,9 @@ impl TranscriptionEngine {
      /// parked). Sends zero commands until a long dictation crosses a natural
      /// pause, so short dictations take the single-clip path untouched.
      pub fn begin_pause_chunks(&self) -> Option<PauseChunks> {
@@ -84,7 +84,7 @@ index 5fed41d..79e662f 100644
          let selection = self.held_selection()?;
          let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
          Some(PauseChunks::new(
-@@ -704,10 +709,12 @@ impl TranscriptionEngine {
+@@ -664,10 +669,12 @@ impl TranscriptionEngine {
  
      /// Whether the loaded model (or parked model) can stream on its device.
      pub(crate) fn streams(&self) -> bool {
@@ -101,7 +101,7 @@ index 5fed41d..79e662f 100644
      }
  
      /// Finishes a capture with its complete 16 kHz clip. Without a stream,
-@@ -988,6 +995,10 @@ fn recording() -> bool {
+@@ -964,6 +971,10 @@ fn recording() -> bool {
  }
  
  fn reload_if_parked<'a>(slot: &'a mut ModelSlot, held: &Held) -> Option<&'a mut Model> {
@@ -112,7 +112,7 @@ index 5fed41d..79e662f 100644
      if let Some(selection) = slot.reload_target() {
          let started = Instant::now();
          match reload(&selection) {
-@@ -1248,6 +1259,11 @@ impl Worker {
+@@ -1247,6 +1258,11 @@ impl Worker {
                      }
                  }
                  Command::Reload { selection, reply } => {
@@ -121,10 +121,10 @@ index 5fed41d..79e662f 100644
 +                        let _ = reply.send(Ok(()));
 +                        continue;
 +                    }
+                     self.park_pending = false;
+                     self.parked_selection_override = None;
                      self.chunk_cache = None;
-                     tracing::info!(model = ?selection.model, "replacing the speech model in place");
-                     // Drop the running model first so its GPU memory is free
-@@ -1337,6 +1353,10 @@ impl Worker {
+@@ -1346,6 +1362,10 @@ impl Worker {
          commands: &Receiver<Command>,
          next: &mut VecDeque<Command>,
      ) {
@@ -135,7 +135,7 @@ index 5fed41d..79e662f 100644
          let options = self
              .model()
              .and_then(|model| model.stream_options().cloned());
-@@ -1479,6 +1499,79 @@ impl Worker {
+@@ -1488,6 +1508,79 @@ impl Worker {
          }
      }
  
@@ -215,7 +215,7 @@ index 5fed41d..79e662f 100644
      fn offline(
          &mut self,
          clip: Vec<f32>,
-@@ -1488,6 +1581,19 @@ impl Worker {
+@@ -1497,6 +1590,19 @@ impl Worker {
          job: Job,
      ) {
          self.running.enter(&job.cancel);
@@ -236,7 +236,7 @@ index 5fed41d..79e662f 100644
              let reason = match self.slot.reload_error() {
                  Some(error) => format!("the speech model could not be reloaded: {error}"),
 diff --git a/src/transcription/local_transcriber.rs b/src/transcription/local_transcriber.rs
-index 24fc589..0d30ce5 100644
+index 2fab38e..93f9519 100644
 --- a/src/transcription/local_transcriber.rs
 +++ b/src/transcription/local_transcriber.rs
 @@ -428,6 +428,12 @@ impl LocalTranscriber {
@@ -328,7 +328,7 @@ index 93b960b..326b21d 100644
  /// chunks are skipped: models invent text for silence (#1194) or run to their
  /// generation cap (#968). Speech over steady background noise the detector
 diff --git a/src/windows/app.rs b/src/windows/app.rs
-index 1998d8f..552e868 100644
+index 677943e..63cc659 100644
 --- a/src/windows/app.rs
 +++ b/src/windows/app.rs
 @@ -300,6 +300,11 @@ impl WindowsDesktopHost {
@@ -344,29 +344,28 @@ index 1998d8f..552e868 100644
          if host.settings.enable_on_launch {
              if host.setup_done() {
 diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
-index 70a877a..eeb8f12 100644
+index 1b6253b..6a940b9 100644
 --- a/src/windows/dictation.rs
 +++ b/src/windows/dictation.rs
-@@ -249,7 +249,10 @@ pub fn run(
+@@ -253,7 +253,11 @@ pub fn run(
  ) -> Result<()> {
      // Labs › Free memory when idle: a launch stays parked until the first
      // dictation, as after an idle unload.
--    let transcriber = if crate::labs::unload_idle().is_some() {
+-    let transcriber = if config.remote_enabled || crate::labs::unload_idle().is_some() {
 +    // 网易内核下从不加载本地模型：引擎以“未加载”启动，转写走服务端。
 +    let transcriber = if crate::transcription::engine::netease::enabled()
++        || config.remote_enabled
 +        || crate::labs::unload_idle().is_some()
 +    {
          None
      } else {
          Some(LocalTranscriber::load(selection)?)
-@@ -484,7 +487,9 @@ pub fn run(
-                 };
-                 emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
+@@ -515,7 +519,7 @@ pub fn run(
+                 if next_local_selection != local_selection {
+                     engine.set_parked_selection(next_local_selection.clone());
+                 }
+-            } else {
++            } else if !crate::transcription::engine::netease::enabled() {
+                 model.want(&next.transcription);
              }
--            model.want(&next.transcription);
-+            if !crate::transcription::engine::netease::enabled() {
-+                model.want(&next.transcription);
-+            }
-         }
-         // A GPU without room for two copies: the engine swaps in place.
-         if phase.is_idle() && !service.is_active() && pending == 0 {
+             local_selection = next_local_selection;

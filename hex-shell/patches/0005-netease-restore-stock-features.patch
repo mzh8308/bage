@@ -1,5 +1,5 @@
 diff --git a/src/dictation/cleanup/stage.rs b/src/dictation/cleanup/stage.rs
-index 35f70b6..3c786f8 100644
+index cbc484c..0c40c46 100644
 --- a/src/dictation/cleanup/stage.rs
 +++ b/src/dictation/cleanup/stage.rs
 @@ -77,7 +77,8 @@ pub(crate) fn applies_to_heard(language: &str, heard: Option<&str>) -> bool {
@@ -12,7 +12,7 @@ index 35f70b6..3c786f8 100644
          && dictation.style != Some(DictationStyle::Verbatim)
          && !dictation.numbers_only
          && !dictation.cancelled.load(Ordering::Acquire)
-@@ -91,6 +92,10 @@ pub(crate) fn stage(
+@@ -113,6 +114,10 @@ pub(crate) fn stage(
      text: &str,
      dictation: &Dictation<'_>,
  ) -> (String, Option<ProcessingObservation>) {
@@ -20,10 +20,10 @@ index 35f70b6..3c786f8 100644
 +    if crate::transcription::engine::netease::ui_enabled() {
 +        return (text.to_owned(), None);
 +    }
-     if !wanted(enabled, text, dictation) {
-         return (text.to_owned(), skipped_on_detect(enabled, text, dictation));
+     if CAPTURE_REMOTE.with(std::cell::Cell::get) {
+         return (text.to_owned(), None);
      }
-@@ -150,6 +155,9 @@ fn skipped_on_detect(
+@@ -175,6 +180,9 @@ fn skipped_on_detect(
  /// the cleanup model downloads in the background if missing and warms on its
  /// worker thread behind the person talking.
  pub(crate) fn prepare() {
@@ -31,13 +31,13 @@ index 35f70b6..3c786f8 100644
 +        return;
 +    }
      #[cfg(not(test))]
-     if crate::app_settings::clean_up_what_i_say() && crate::app_settings::clean_up_may_run_now() {
-         super::v2::warm();
+     if crate::app_settings::runtime_enabled() {
+         return;
 diff --git a/src/labs/feature.rs b/src/labs/feature.rs
-index cdb4dd6..cf457d7 100644
+index 52b0099..6fe0fc2 100644
 --- a/src/labs/feature.rs
 +++ b/src/labs/feature.rs
-@@ -328,6 +328,70 @@ define_features! {
+@@ -336,6 +336,70 @@ define_features! {
  }
  
  impl Feature {
@@ -109,7 +109,7 @@ index cdb4dd6..cf457d7 100644
      pub const fn audience(self) -> Audience {
          self.descriptor().audience
 diff --git a/src/rune_ui/agent_card/tutorial.rs b/src/rune_ui/agent_card/tutorial.rs
-index 6f43156..b96ac38 100644
+index 7752f30..e8cdd8b 100644
 --- a/src/rune_ui/agent_card/tutorial.rs
 +++ b/src/rune_ui/agent_card/tutorial.rs
 @@ -25,9 +25,6 @@ pub(in crate::rune_ui) fn first_row_key(ui: &Ui) -> &'static str {
@@ -122,7 +122,7 @@ index 6f43156..b96ac38 100644
      let state = &ui.agent_card;
      let (title, rows) = if tutorial_done(ui) {
          (tr("Agents"), done_rows(ui, p))
-@@ -253,6 +250,10 @@ fn done_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
+@@ -260,6 +257,10 @@ fn done_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
          .children(
              Prompt::ALL
                  .into_iter()
@@ -134,23 +134,27 @@ index 6f43156..b96ac38 100644
          );
      let prompts = col()
 diff --git a/src/rune_ui/find_popover/catalog.rs b/src/rune_ui/find_popover/catalog.rs
-index cdeffca..2ddc9fc 100644
+index b250ba6..f477e4e 100644
 --- a/src/rune_ui/find_popover/catalog.rs
 +++ b/src/rune_ui/find_popover/catalog.rs
-@@ -282,8 +282,10 @@ fn general(ui: &Ui, c: &mut Catalog) {
+@@ -278,9 +278,13 @@ fn general(ui: &Ui, c: &mut Catalog) {
              .about(tr("Auto only picks from these"))
              .keywords("auto detect spoken languages limit");
      }
 -    c.add(g, "transcription", None, tr_both("Speech model"))
--        .keywords("model whisper parakeet transcription engine download");
+-        .keywords("model whisper parakeet transcription engine download remote dictation console custom api opencode opencode remote remote opencode");
+-    if crate::app_settings::remote_dictation_available(&ui.settings) {
 +    if !crate::transcription::engine::netease::ui_enabled() {
 +        c.add(g, "transcription", None, tr_both("Speech model"))
-+            .keywords("model whisper parakeet transcription engine download");
++            .keywords("model whisper parakeet transcription engine download remote dictation console custom api opencode opencode remote remote opencode");
 +    }
-     c.add(
-         g,
-         crate::rune_ui::agent_card::Prompt::ALL[0].key(),
-@@ -363,7 +365,7 @@ fn general(ui: &Ui, c: &mut Catalog) {
++    if !crate::transcription::engine::netease::ui_enabled()
++        && crate::app_settings::remote_dictation_available(&ui.settings)
++    {
+         c.add(g, "remote-dictation-row", None, tr_both("Remote dictation"))
+             .keywords(
+                 "remote dictation speech backend console custom api opencode readiness use route annotate screenshot context window image",
+@@ -365,7 +369,7 @@ fn general(ui: &Ui, c: &mut Catalog) {
              .keywords("fix spelling vocabulary auto learn");
      }
      #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -159,7 +163,7 @@ index cdeffca..2ddc9fc 100644
          c.add(g, "speech-engine", dictation, tr_both("Speech engine"))
              .keywords("gpu cpu vulkan cuda acceleration backend");
      }
-@@ -429,7 +431,7 @@ fn general(ui: &Ui, c: &mut Catalog) {
+@@ -431,7 +435,7 @@ fn general(ui: &Ui, c: &mut Catalog) {
          tr_both("Interface language"),
      )
      .keywords("ui language translation locale display");
@@ -168,7 +172,7 @@ index cdeffca..2ddc9fc 100644
          c.add(g, "update-channel", application, tr_both("Update channel"))
              .keywords("stable beta dev updates version release");
      }
-@@ -437,16 +439,18 @@ fn general(ui: &Ui, c: &mut Catalog) {
+@@ -439,16 +443,18 @@ fn general(ui: &Ui, c: &mut Catalog) {
  
  fn output(ui: &Ui, c: &mut Catalog) {
      let o = Pane::Output;
@@ -198,10 +202,10 @@ index cdeffca..2ddc9fc 100644
          c.add(
              o,
 diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
-index a6e01b3..2c8eed6 100644
+index da2ee0d..9dc78b9 100644
 --- a/src/rune_ui/general.rs
 +++ b/src/rune_ui/general.rs
-@@ -142,9 +142,10 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -160,9 +160,10 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
              rows.push(row.into());
          }
      }
@@ -213,15 +217,15 @@ index a6e01b3..2c8eed6 100644
      rows.extend(my_languages::rows(ui, p, layer));
      let picker_button = value_button(
          p,
-@@ -710,7 +711,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -773,7 +774,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
      let vocabulary_note = vocabulary_note
          .as_deref()
-         .or(Some(tr("Names and terms Hex should spell your way")));
+         .or(v2.then(|| tr("Names and terms Hex should spell your way")));
 -    if !crate::transcription::engine::netease::ui_enabled() {
      rows.push(
          icon_row(
              p,
-@@ -729,7 +729,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -792,7 +792,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
          )
          .into(),
      );
@@ -288,10 +292,10 @@ index a887a23..ddafb24 100644
          #[cfg(target_os = "windows")]
          ui.send(Request::NetEaseSwitchAccount);
 diff --git a/src/rune_ui/history.rs b/src/rune_ui/history.rs
-index cceaf54..c08ab76 100644
+index 1174819..a0b9623 100644
 --- a/src/rune_ui/history.rs
 +++ b/src/rune_ui/history.rs
-@@ -574,6 +574,7 @@ pub(super) fn clear(ui: &mut Ui) {
+@@ -575,6 +575,7 @@ pub(super) fn clear(ui: &mut Ui) {
  /// The models Transcribe again can use: every available one that is
  /// installed for the language it would run in.
  fn installed_models(ui: &Ui) -> Vec<(TranscriptionModelId, std::borrow::Cow<'static, str>)> {
@@ -299,7 +303,7 @@ index cceaf54..c08ab76 100644
      crate::transcription::models::all_models()
          .into_iter()
          .filter(|model| model.available())
-@@ -589,6 +590,7 @@ fn installed_models(ui: &Ui) -> Vec<(TranscriptionModelId, std::borrow::Cow<'sta
+@@ -590,6 +591,7 @@ fn installed_models(ui: &Ui) -> Vec<(TranscriptionModelId, std::borrow::Cow<'sta
  /// the language, then the ones it supports. `None` when it takes no hint, or
  /// has only one, so there is nothing to choose.
  pub(super) fn language_choices(model: TranscriptionModelId) -> Option<Vec<&'static str>> {
@@ -308,10 +312,10 @@ index cceaf54..c08ab76 100644
      let choices = model.language_choices();
      (model.accepts_language_hint && choices.len() > 1).then_some(choices)
 diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
-index 8e8153c..72abb89 100644
+index 69b49a3..526629b 100644
 --- a/src/rune_ui/labs.rs
 +++ b/src/rune_ui/labs.rs
-@@ -47,10 +47,6 @@ pub(super) static LABS_ICON: Icon = Icon {
+@@ -55,10 +55,6 @@ use live_text::{live_text_note, remote_stream_note};
  
  /// Capture holds screenshots, recording, and Annotate in one pane.
  pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
@@ -322,7 +326,7 @@ index 8e8153c..72abb89 100644
      let mut panes = vec![Pane::General];
      if super::shortcuts::available(ui) {
          panes.push(Pane::Shortcuts);
-@@ -528,9 +524,11 @@ struct Row {
+@@ -538,9 +534,11 @@ struct Row {
  
  /// The labs this OS and build show, in the store's order.
  fn shown(ui: &Ui) -> Vec<Row> {
@@ -335,7 +339,7 @@ index 8e8153c..72abb89 100644
  }
  
 diff --git a/src/rune_ui/output.rs b/src/rune_ui/output.rs
-index 10a6a55..e497f5f 100644
+index 1fecf90..387d4a0 100644
 --- a/src/rune_ui/output.rs
 +++ b/src/rune_ui/output.rs
 @@ -209,16 +209,18 @@ pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
@@ -363,10 +367,10 @@ index 10a6a55..e497f5f 100644
          content = content.child(chinese_spacing(ui, p));
      }
 diff --git a/src/rune_ui/picker.rs b/src/rune_ui/picker.rs
-index 2702748..3ae8e2e 100644
+index c6cbce2..727ba16 100644
 --- a/src/rune_ui/picker.rs
 +++ b/src/rune_ui/picker.rs
-@@ -186,6 +186,9 @@ pub(super) fn language_choices(ui: &Ui) -> Vec<&'static str> {
+@@ -196,6 +196,9 @@ pub(super) fn language_choices(ui: &Ui) -> Vec<&'static str> {
          .iter()
          .map(|(code, _)| *code)
          .collect();
@@ -376,7 +380,7 @@ index 2702748..3ae8e2e 100644
      let model = transcription_models::definition(ui.settings.transcription.model);
      for code in model.language_choices() {
          if !codes.contains(&code) {
-@@ -467,6 +470,12 @@ pub(super) fn choose_language(ui: &mut Ui, language: &str) {
+@@ -477,6 +480,12 @@ pub(super) fn choose_language(ui: &mut Ui, language: &str) {
      if current.language == language {
          return;
      }
@@ -390,10 +394,10 @@ index 2702748..3ae8e2e 100644
      if current_model.supports_language(language) {
          ui.send(Request::ChooseModel {
 diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
-index 9be07b6..8638802 100644
+index 3dd1f52..8e0942d 100644
 --- a/src/rune_ui/sidebar.rs
 +++ b/src/rune_ui/sidebar.rs
-@@ -104,17 +104,24 @@ impl Pane {
+@@ -107,17 +107,24 @@ impl Pane {
              Pane::Shortcuts => shortcuts::available(ui),
              Pane::HudLab | Pane::Activity => false,
              // Labs › Modes editor; scenes render the pane without the lab.
@@ -421,7 +425,7 @@ index 9be07b6..8638802 100644
              _ => true,
          }
      }
-@@ -304,13 +311,8 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
+@@ -408,18 +415,12 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
              }
          },
      );
@@ -430,16 +434,25 @@ index 9be07b6..8638802 100644
 -        Vec::new()
 -    } else {
 -        let whats_new = pane_slot(ui, p, Pane::WhatsNew);
--        vec![whats_new, labs_slot]
+-        // Labs › New settings window: Labs goes last, as in the design.
+-        let mut tail = vec![labs_slot, whats_new];
+-        if p.rows_v2 {
+-            tail.reverse();
+-        }
+-        tail
 -    };
 +    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
-+    let tail = [whats_new, labs_slot];
++    // Labs › New settings window: Labs goes last, as in the design.
++    let mut tail = [labs_slot, whats_new];
++    if p.rows_v2 {
++        tail.reverse();
++    }
      let nav = lists::source_list(col().key("nav"))
          .children(
              labs::main_panes(ui)
-@@ -532,9 +534,7 @@ const OPENCODE_URL: &str = "https://opencode.ai";
- /// The credit at the foot of the sidebar: the whole line is the link, and an
- /// organization that locks OpenCode processing off does not show it at all.
+@@ -696,9 +697,7 @@ const OPENCODE_URL: &str = "https://opencode.ai";
+ /// processing off does not show it at all. Labs › New settings window sets
+ /// the whole line alike.
  fn built_with_opencode(p: Paint) -> Option<El> {
 -    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing)
 -        || crate::transcription::engine::netease::ui_enabled()
@@ -448,7 +461,7 @@ index 9be07b6..8638802 100644
          return None;
      }
      let c = &p.k.c;
-@@ -587,8 +587,7 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
+@@ -757,8 +756,7 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
  
  /// Published releases can link to their notes; test builds keep their badge.
  fn version_line(ui: &Ui, p: Paint, version: El) -> El {
@@ -489,7 +502,7 @@ index 95e2ce8..7796ae4 100644
          bail!("{} is unavailable", model.name);
      }
 diff --git a/src/transcription/preparation.rs b/src/transcription/preparation.rs
-index 70a8585..be8b127 100644
+index a262d17..f13a9af 100644
 --- a/src/transcription/preparation.rs
 +++ b/src/transcription/preparation.rs
 @@ -208,6 +208,10 @@ fn prepare_selection(

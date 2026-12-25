@@ -67,10 +67,10 @@ index c3450aa..439584c 100644
 +    ("Use a larger floating dictation pill (1.28×).", "Daha büyük bir yüzen dikte çubuğu kullan (1,28×)."),
  ];
 diff --git a/src/rune_hud.rs b/src/rune_hud.rs
-index a11895d..d3d99ef 100644
+index fe828d7..9cf00a6 100644
 --- a/src/rune_hud.rs
 +++ b/src/rune_hud.rs
-@@ -93,11 +93,12 @@ fn set_live_text(spot: Spot) {
+@@ -94,11 +94,12 @@ fn set_live_text(spot: Spot) {
  }
  
  pub(super) fn plate_height() -> f32 {
@@ -85,7 +85,7 @@ index a11895d..d3d99ef 100644
  }
  
  /// How a listener reports to the HUD; sending never waits.
-@@ -1456,10 +1457,11 @@ impl Compositor<Hud> for HudCompositor {
+@@ -1421,10 +1422,11 @@ impl Compositor<Hud> for HudCompositor {
                  drop(clear_pass(f.encoder, f.target));
                  return;
              }
@@ -212,11 +212,34 @@ index abe1d8d..7c7cd8f 100644
 +        .into(),
 +    ]
  }
+diff --git a/src/rune_ui/general/page.rs b/src/rune_ui/general/page.rs
+index ab1314d..a827924 100644
+--- a/src/rune_ui/general/page.rs
++++ b/src/rune_ui/general/page.rs
+@@ -19,9 +19,16 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+     content = content
+         .child(basics(ui, p, layer))
+         .child(crate::rune_ui::agent_card::section(ui, p));
++    let mut audio_rows = audio(ui, p, layer);
++    let mut dictation_rows = dictation(ui, p, layer);
++    if crate::transcription::engine::netease::ui_enabled() {
++        audio_rows.extend(netease_account::audio_rows(p));
++        dictation_rows.extend(netease_account::dictation_rows(p));
++        dictation_rows.extend(netease_account::hud_rows(p));
++    }
+     for (key, title, rows) in [
+-        ("audio", tr("Audio"), audio(ui, p, layer)),
+-        ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
++        ("audio", tr("Audio"), audio_rows),
++        ("more-dictation", tr("Dictation"), dictation_rows),
+         ("output", tr("Pasting"), pasting(ui, p)),
+     ] {
+         if !rows.is_empty() {
 diff --git a/src/rune_ui/general/page_v2.rs b/src/rune_ui/general/page_v2.rs
-index 0a83dff..5df5762 100644
+index 413c8fd..c2a92a4 100644
 --- a/src/rune_ui/general/page_v2.rs
 +++ b/src/rune_ui/general/page_v2.rs
-@@ -35,6 +35,7 @@ const GROUPS: &[(&str, &[&str])] = &[
+@@ -47,6 +47,7 @@ const GROUPS: &[(&str, &[&str])] = &[
              "dictation-mic",
              "airpods",
              "avoid-bluetooth-microphone",
@@ -224,7 +247,7 @@ index 0a83dff..5df5762 100644
              "microphone-mode",
          ],
      ),
-@@ -48,6 +49,11 @@ const GROUPS: &[(&str, &[&str])] = &[
+@@ -60,6 +61,11 @@ const GROUPS: &[(&str, &[&str])] = &[
              "your-languages",
              "transcription",
              "speech-engine",
@@ -236,7 +259,7 @@ index 0a83dff..5df5762 100644
              "input-source",
          ],
      ),
-@@ -59,6 +65,7 @@ const GROUPS: &[(&str, &[&str])] = &[
+@@ -71,6 +77,7 @@ const GROUPS: &[(&str, &[&str])] = &[
          "while-dictating",
          &[
              "indicator",
@@ -244,7 +267,7 @@ index 0a83dff..5df5762 100644
              "sound-set",
              "while-dictating",
              "recording-duck-volume",
-@@ -127,6 +134,11 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+@@ -158,6 +165,11 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
      let mut all: Vec<CardRow> = basics_rows(ui, p, layer);
      all.extend(audio(ui, p, layer));
      all.extend(dictation(ui, p, layer));

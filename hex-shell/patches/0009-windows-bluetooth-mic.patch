@@ -1,8 +1,8 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 2b4dbe0..1750b3a 100644
+index 9a79010..b823d90 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -226,7 +226,7 @@ windows-sys = { version = "0.61.2", features = [
+@@ -217,7 +217,7 @@ windows-sys = { version = "0.61.2", features = [
    "Win32_UI_Shell",
    "Win32_UI_WindowsAndMessaging",
  ] }
@@ -12,10 +12,10 @@ index 2b4dbe0..1750b3a 100644
  windows-future = "0.3.2"
  
 diff --git a/src/audio.rs b/src/audio.rs
-index 397854e..30e5bc5 100644
+index 1a8b05c..d86465b 100644
 --- a/src/audio.rs
 +++ b/src/audio.rs
-@@ -62,8 +62,10 @@ pub use devices::{InputDevices, input_devices};
+@@ -63,8 +63,10 @@ pub use devices::{InputDevices, input_devices};
  /// listeners read it; macOS has no such reopen).
  #[cfg(any(target_os = "linux", target_os = "windows"))]
  pub(crate) use interruption::capture_idle;
@@ -278,10 +278,10 @@ index f7ef0ba..7c6ca67 100644
          }
      }
 diff --git a/src/audio/stream.rs b/src/audio/stream.rs
-index 213b0c1..8a4d023 100644
+index 5e1fa68..7332f28 100644
 --- a/src/audio/stream.rs
 +++ b/src/audio/stream.rs
-@@ -64,7 +64,7 @@ pub struct AudioInput {
+@@ -65,7 +65,7 @@ pub struct AudioInput {
      /// be opened again.
      pub selection: Selection,
      /// How this device connects (built in, Bluetooth, USB/other, virtual).
@@ -344,10 +344,10 @@ index 944855f..1f00f22 100644
 +    }
  }
 diff --git a/src/labs.rs b/src/labs.rs
-index fb34dbc..c17301e 100644
+index c0b5920..f5a454c 100644
 --- a/src/labs.rs
 +++ b/src/labs.rs
-@@ -963,10 +963,13 @@ mod tests {
+@@ -968,10 +968,13 @@ mod tests {
          assert_eq!(feature.title(), "Keep Bluetooth microphone warm");
          assert_eq!(feature.group(), Group::Dictation);
          assert_eq!(feature.audience(), Audience::Everyone);
@@ -364,10 +364,10 @@ index fb34dbc..c17301e 100644
          assert_eq!(
              Feature::for_settings_key("labs.keep_bluetooth_mic_warm"),
 diff --git a/src/labs/feature.rs b/src/labs/feature.rs
-index cf457d7..e8a6707 100644
+index 6fe0fc2..94d2a5d 100644
 --- a/src/labs/feature.rs
 +++ b/src/labs/feature.rs
-@@ -300,7 +300,7 @@ define_features! {
+@@ -305,7 +305,7 @@ define_features! {
      ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
      RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
      MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
@@ -377,7 +377,7 @@ index cf457d7..e8a6707 100644
      BackupMicrophone => labs(backup_microphone), "backup-microphone", Dictation, Everyone, MACOS, 20261210, extra: ["labs.backup_microphone_device"];
      AirPodsDirectCapture => labs(airpods_direct_capture), "airpods-direct-capture", Dictation, Everyone, LINUX, 20261203;
 diff --git a/src/microphone_activity.rs b/src/microphone_activity.rs
-index 1d0e642..d326f93 100644
+index 122e4aa..4960ae8 100644
 --- a/src/microphone_activity.rs
 +++ b/src/microphone_activity.rs
 @@ -58,8 +58,9 @@ pub use os::active_microphone_applications;
@@ -448,10 +448,10 @@ index c810f18..301c791 100644
  pub(crate) mod dictation;
  pub(crate) mod full_screen;
 diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
-index 14a71c2..da277bc 100644
+index 3909d91..c8de13d 100644
 --- a/src/windows/dictation.rs
 +++ b/src/windows/dictation.rs
-@@ -45,6 +45,59 @@ const STREAM_WAIT: Duration = Duration::from_millis(50);
+@@ -50,6 +50,59 @@ const STREAM_WAIT: Duration = Duration::from_millis(50);
  /// event or a command ends it at once ([`wake`]); settings and Annotate's
  /// controls are taken within it.
  const IDLE_RELEASED_WAIT: Duration = Duration::from_millis(50);
@@ -511,7 +511,7 @@ index 14a71c2..da277bc 100644
  
  /// The running listener's thread, which [`wake`] unparks.
  static LISTENER: Mutex<Option<thread::Thread>> = Mutex::new(None);
-@@ -295,39 +348,41 @@ pub fn run(
+@@ -307,39 +360,41 @@ pub fn run(
      // Labs › Keep mic open after dictating: a finished capture's
      // microphone stays open for its window before release.
      let mut linger = MicrophoneLinger::default();
@@ -565,7 +565,7 @@ index 14a71c2..da277bc 100644
      let mut phase = CapturePhase::default();
      let mut recording_ocr: Option<crate::dictation::ocr_capture::OcrCapture> = None;
      if shutdown.load(Ordering::Relaxed) {
-@@ -406,18 +461,35 @@ pub fn run(
+@@ -422,18 +477,35 @@ pub fn run(
      // its event sites share, so a press handled in the same pass still sees a
      // closed microphone at once when the lab is off.
      macro_rules! release_microphone {
@@ -612,7 +612,7 @@ index 14a71c2..da277bc 100644
      }
  
      // The window in front when the loop last looked: switching windows ends
-@@ -464,27 +536,37 @@ pub fn run(
+@@ -486,27 +558,37 @@ pub fn run(
                  || next_config.release_microphone_while_idle != release_while_idle
              {
                  drop(input);
@@ -654,17 +654,17 @@ index 14a71c2..da277bc 100644
 +                last_route_generation = crate::audio::input_route_generation();
                  emit_current_state(&mut events, phase.is_recording(), pending, &device_label)?;
              }
-             if !crate::transcription::engine::netease::enabled() {
-@@ -771,10 +853,17 @@ pub fn run(
+             let next_local_selection =
+@@ -821,10 +903,17 @@ pub fn run(
                          if input.is_recovering() || input.is_stalled() {
                              input.retry_now();
                          }
--                        phase.begin_pending(flavour, !deliberate, return_to);
+-                        phase.begin_pending(flavour, !deliberate, return_to, remote);
 +                        // Confirm the press immediately while the microphone
 +                        // opens in the background; a short tap or another app's
 +                        // chord retracts it if released before audio arrives.
 +                        crate::feedback::play_provisional_start();
-+                        phase.begin_pending(flavour, !deliberate, return_to, true);
++                        phase.begin_pending(flavour, !deliberate, return_to, remote, true);
                          input.request_open();
 -                        crate::feedback::prepare();
                      }
@@ -675,7 +675,7 @@ index 14a71c2..da277bc 100644
                      if let Some(indicator) = &indicator {
                          indicator.send(crate::rune_hud::HudEvent::Started);
                      }
-@@ -788,6 +877,7 @@ pub fn run(
+@@ -838,6 +927,7 @@ pub fn run(
                      // Released before the opening microphone produced audio:
                      // nothing was captured, so treat it as a discard.
                      phase.take_pending();
@@ -683,7 +683,7 @@ index 14a71c2..da277bc 100644
                      recording_ocr = None;
                      audio_suppressor.restore();
                      release_microphone!();
-@@ -991,6 +1081,34 @@ pub fn run(
+@@ -1049,6 +1139,34 @@ pub fn run(
          ));
          let idle =
              phase.is_idle() && !service.is_active() && pending == 0 && !timeline.wants_audio();
@@ -718,7 +718,7 @@ index 14a71c2..da277bc 100644
          // A released microphone delivers nothing: wait for the next shortcut
          // event, which is taken at once, instead of sleeping 5 ms at a time.
          if idle && !input.is_active() {
-@@ -1036,11 +1154,15 @@ pub fn run(
+@@ -1094,11 +1212,15 @@ pub fn run(
                  // opened or is one the press distrusted (a stalled stream the
                  // loop had not read yet). The chunk anchors it with no
                  // pre-roll: audio from before it may be from another stream.
@@ -736,7 +736,7 @@ index 14a71c2..da277bc 100644
                          audio_suppressor.suppress();
                      }
                      emit_state(&mut events, VoiceState::Dictating, &device_label)?;
-@@ -1067,7 +1189,7 @@ pub fn run(
+@@ -1125,7 +1247,7 @@ pub fn run(
                  }
                  if service_recording.is_some() {
                      if let Some(indicator) = &indicator {
@@ -744,8 +744,8 @@ index 14a71c2..da277bc 100644
 +                        meter_indicator(indicator, &samples, &mut quiet_meter);
                      }
                      service.audio(&samples, Instant::now());
-                     // A client's dictation counts at once, so it streams at
-@@ -1079,7 +1201,7 @@ pub fn run(
+                     // A client's dictation counts at once, so a local one
+@@ -1134,7 +1256,7 @@ pub fn run(
                  }
                  if let Some(active) = phase.recording_mut() {
                      if let Some(indicator) = &indicator {
@@ -754,7 +754,7 @@ index 14a71c2..da277bc 100644
                      }
                      if capture.become_intentional(captured_through) && !active.feedback_started {
                          if !active.start_tone_played {
-@@ -1237,15 +1359,25 @@ pub fn run(
+@@ -1297,15 +1419,25 @@ pub fn run(
                  capture = DictationCapture::new(input.sample_rate());
                  audio_ready = false;
                  device_label = input.device_name().to_string();
@@ -783,8 +783,8 @@ index 14a71c2..da277bc 100644
 +                // killing the listener.
                  if phase.take_pending() {
                      hotkey.command_capture(None);
-                 }
-@@ -1293,47 +1425,35 @@ pub fn run(
+                     recording_ocr = None;
+@@ -1356,47 +1488,35 @@ pub fn run(
      Ok(())
  }
  
@@ -854,7 +854,7 @@ index 14a71c2..da277bc 100644
  }
  
  fn resolve_device_name(query: &str) -> Result<String> {
-@@ -1472,3 +1592,22 @@ impl Drop for IndicatorGuard {
+@@ -1458,3 +1578,22 @@ impl Drop for IndicatorGuard {
          }
      }
  }
@@ -878,28 +878,29 @@ index 14a71c2..da277bc 100644
 +    }
 +}
 diff --git a/src/windows/dictation/phase.rs b/src/windows/dictation/phase.rs
-index d8e1e4b..5cf9683 100644
+index fdfd466..6e86f40 100644
 --- a/src/windows/dictation/phase.rs
 +++ b/src/windows/dictation/phase.rs
-@@ -18,6 +18,8 @@ pub(super) struct PendingCapture {
-     pub(super) flavour: DictationFlavour,
+@@ -19,6 +19,8 @@ pub(super) struct PendingCapture {
      pub(super) by_shortcut: bool,
      pub(super) return_to: Option<CaptureWindow>,
+     pub(super) remote: Option<crate::transcription::remote::RemoteCapture>,
 +    /// Whether this pending capture's start tone already played on its press.
 +    pub(super) start_tone_played: bool,
  }
  
  /// An active dictation capture collecting audio from the microphone.
-@@ -116,18 +118,20 @@ impl CapturePhase {
-         flavour: DictationFlavour,
+@@ -122,19 +124,21 @@ impl CapturePhase {
          by_shortcut: bool,
          return_to: Option<CaptureWindow>,
+         remote: Option<crate::transcription::remote::RemoteCapture>,
 +        start_tone_played: bool,
      ) {
          *self = Self::Pending(PendingCapture {
              flavour,
              by_shortcut,
              return_to,
+             remote,
 +            start_tone_played,
          });
      }
@@ -914,7 +915,7 @@ index d8e1e4b..5cf9683 100644
          let pending = match std::mem::replace(self, Self::Idle) {
              Self::Pending(pending) => pending,
              other => {
-@@ -136,16 +140,17 @@ impl CapturePhase {
+@@ -143,17 +147,18 @@ impl CapturePhase {
              }
          };
          let feedback_started = toggle_mode;
@@ -928,21 +929,22 @@ index d8e1e4b..5cf9683 100644
 +            start_tone_played: pending.start_tone_played || feedback_started,
              stop_phrase: crate::dictation::stop_phrase::Detector::new(),
              marker: CaptureMarker::new(),
+             remote: pending.remote,
          });
 -        Some(feedback_started)
 +        Some((feedback_started, play_start_tone))
      }
  
      /// Clears a `Pending` capture back to `Idle`, dropping its `return_to`.
-@@ -185,6 +190,7 @@ impl CapturePhase {
-             flavour: active.flavour,
+@@ -194,6 +199,7 @@ impl CapturePhase {
              by_shortcut: active.by_shortcut,
              return_to: active.return_to,
+             remote: active.remote,
 +            start_tone_played: false,
          });
      }
  
-@@ -281,7 +287,7 @@ mod tests {
+@@ -298,7 +304,7 @@ mod tests {
          assert!(!phase.is_recording());
  
          // Promoting on the first fresh chunk starts cleanly without the old tone.
@@ -951,29 +953,29 @@ index d8e1e4b..5cf9683 100644
          let active = phase.take_recording().expect("recording");
          assert_eq!(active.flavour, DictationFlavour::TerminalPaste);
          assert!(active.by_shortcut);
-@@ -289,8 +295,15 @@ mod tests {
+@@ -306,8 +312,15 @@ mod tests {
          assert!(!active.feedback_started);
          assert!(!active.start_tone_played);
  
 +        // A pending press that already played its start tone does not replay it.
-+        phase.begin_pending(DictationFlavour::Normal, true, window, true);
++        phase.begin_pending(DictationFlavour::Normal, true, window, None, true);
 +        assert_eq!(phase.promote_pending(true), Some((true, false)));
 +        let active = phase.take_recording().expect("recording");
 +        assert!(active.feedback_started);
 +        assert!(active.start_tone_played);
 +
          // Discarding a pending press clears it back to Idle.
--        phase.begin_pending(DictationFlavour::Normal, true, window);
-+        phase.begin_pending(DictationFlavour::Normal, true, window, false);
+-        phase.begin_pending(DictationFlavour::Normal, true, window, None);
++        phase.begin_pending(DictationFlavour::Normal, true, window, None, false);
          assert!(phase.take_pending());
          assert!(phase.is_idle());
          assert!(!phase.take_pending());
-@@ -328,7 +341,7 @@ mod tests {
+@@ -346,7 +359,7 @@ mod tests {
      fn rearming_leaves_every_other_phase_alone() {
          let mut phase = CapturePhase::default();
          let window = Some(CaptureWindow::for_test(11, 5));
--        phase.begin_pending(DictationFlavour::Raw, true, window);
-+        phase.begin_pending(DictationFlavour::Raw, true, window, false);
+-        phase.begin_pending(DictationFlavour::Raw, true, window, None);
++        phase.begin_pending(DictationFlavour::Raw, true, window, None, false);
          phase.rearm_recording();
          assert!(phase.is_pending());
  

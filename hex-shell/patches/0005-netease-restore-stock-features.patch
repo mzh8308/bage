@@ -34,10 +34,10 @@ index cbc484c..0c40c46 100644
      if crate::app_settings::runtime_enabled() {
          return;
 diff --git a/src/labs/feature.rs b/src/labs/feature.rs
-index 312591c..dbcc351 100644
+index 312591c..4774e7f 100644
 --- a/src/labs/feature.rs
 +++ b/src/labs/feature.rs
-@@ -334,6 +334,70 @@ define_features! {
+@@ -334,6 +334,69 @@ define_features! {
  }
  
  impl Feature {
@@ -90,8 +90,7 @@ index 312591c..dbcc351 100644
 +                | Self::GnomeMeetingCapsules
 +                | Self::GnomeAnnotate
 +                | Self::AnnotatePointerScreen
-+                | Self::Screenshots
-+                | Self::ScreenRecording
++                | Self::Capture
 +                | Self::AnnotateReplay
 +                | Self::CopyCaptureZip
 +                | Self::AnnotateAgentTools
@@ -100,8 +99,8 @@ index 312591c..dbcc351 100644
 +                | Self::AnnotateLastSession
 +                | Self::AnnotateRepeatSend
 +                | Self::AnnotateArrowSuggestions
-+                | Self::UnifiedCapture
-+                | Self::ScreenshotAutoClose
++                | Self::MeetCalendarAccount
++                | Self::RecordingShiftInk
 +        )
 +    }
 +

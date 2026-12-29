@@ -34,10 +34,10 @@ index cbc484c..0c40c46 100644
      if crate::app_settings::runtime_enabled() {
          return;
 diff --git a/src/labs/feature.rs b/src/labs/feature.rs
-index 52b0099..6fe0fc2 100644
+index 312591c..dbcc351 100644
 --- a/src/labs/feature.rs
 +++ b/src/labs/feature.rs
-@@ -336,6 +336,70 @@ define_features! {
+@@ -334,6 +334,70 @@ define_features! {
  }
  
  impl Feature {
@@ -109,7 +109,7 @@ index 52b0099..6fe0fc2 100644
      pub const fn audience(self) -> Audience {
          self.descriptor().audience
 diff --git a/src/rune_ui/agent_card/tutorial.rs b/src/rune_ui/agent_card/tutorial.rs
-index 7752f30..e8cdd8b 100644
+index 6b7bc94..2e7460d 100644
 --- a/src/rune_ui/agent_card/tutorial.rs
 +++ b/src/rune_ui/agent_card/tutorial.rs
 @@ -25,9 +25,6 @@ pub(in crate::rune_ui) fn first_row_key(ui: &Ui) -> &'static str {
@@ -134,7 +134,7 @@ index 7752f30..e8cdd8b 100644
          );
      let prompts = col()
 diff --git a/src/rune_ui/find_popover/catalog.rs b/src/rune_ui/find_popover/catalog.rs
-index b250ba6..f477e4e 100644
+index 32d3863..ad52dd3 100644
 --- a/src/rune_ui/find_popover/catalog.rs
 +++ b/src/rune_ui/find_popover/catalog.rs
 @@ -278,9 +278,13 @@ fn general(ui: &Ui, c: &mut Catalog) {
@@ -202,12 +202,12 @@ index b250ba6..f477e4e 100644
          c.add(
              o,
 diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
-index da2ee0d..9dc78b9 100644
+index 6923c2c..d66017d 100644
 --- a/src/rune_ui/general.rs
 +++ b/src/rune_ui/general.rs
-@@ -160,9 +160,10 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
-             rows.push(row.into());
-         }
+@@ -164,9 +164,10 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+         // but the other model is still Hex's to choose (#4606).
+         rows.extend(model_switch::rows(ui, p, layer));
      }
 -    if crate::transcription::engine::netease::ui_enabled() { return netease_account::rows(ui, p, rows); }
 +    if crate::transcription::engine::netease::ui_enabled() { rows.push(netease_account::row(ui, p)); }
@@ -217,7 +217,7 @@ index da2ee0d..9dc78b9 100644
      rows.extend(my_languages::rows(ui, p, layer));
      let picker_button = value_button(
          p,
-@@ -773,7 +774,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -777,7 +778,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
      let vocabulary_note = vocabulary_note
          .as_deref()
          .or(v2.then(|| tr("Names and terms Hex should spell your way")));
@@ -225,7 +225,7 @@ index da2ee0d..9dc78b9 100644
      rows.push(
          icon_row(
              p,
-@@ -792,7 +792,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -796,7 +796,6 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
          )
          .into(),
      );
@@ -312,12 +312,12 @@ index 1174819..a0b9623 100644
      let choices = model.language_choices();
      (model.accepts_language_hint && choices.len() > 1).then_some(choices)
 diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
-index 69b49a3..526629b 100644
+index d80b9d9..f241215 100644
 --- a/src/rune_ui/labs.rs
 +++ b/src/rune_ui/labs.rs
 @@ -55,10 +55,6 @@ use live_text::{live_text_note, remote_stream_note};
  
- /// Capture holds screenshots, recording, and Annotate in one pane.
+ /// The sidebar's panes: Annotate and Capture sit beside each other.
  pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
 -    if crate::transcription::engine::netease::ui_enabled() {
 -        // 网易版只留通用和历史记录：输出、会议、Annotate、快捷键都随本地模型或编程助手走。
@@ -326,7 +326,7 @@ index 69b49a3..526629b 100644
      let mut panes = vec![Pane::General];
      if super::shortcuts::available(ui) {
          panes.push(Pane::Shortcuts);
-@@ -538,9 +534,11 @@ struct Row {
+@@ -536,9 +532,11 @@ struct Row {
  
  /// The labs this OS and build show, in the store's order.
  fn shown(ui: &Ui) -> Vec<Row> {
@@ -339,7 +339,7 @@ index 69b49a3..526629b 100644
  }
  
 diff --git a/src/rune_ui/output.rs b/src/rune_ui/output.rs
-index 1fecf90..387d4a0 100644
+index 66a2809..8b00cea 100644
 --- a/src/rune_ui/output.rs
 +++ b/src/rune_ui/output.rs
 @@ -209,16 +209,18 @@ pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
@@ -394,10 +394,10 @@ index c6cbce2..727ba16 100644
      if current_model.supports_language(language) {
          ui.send(Request::ChooseModel {
 diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
-index 3dd1f52..8e0942d 100644
+index 2f07b46..304c505 100644
 --- a/src/rune_ui/sidebar.rs
 +++ b/src/rune_ui/sidebar.rs
-@@ -107,17 +107,24 @@ impl Pane {
+@@ -113,19 +113,30 @@ impl Pane {
              Pane::Shortcuts => shortcuts::available(ui),
              Pane::HudLab | Pane::Activity => false,
              // Labs › Modes editor; scenes render the pane without the lab.
@@ -418,14 +418,21 @@ index 3dd1f52..8e0942d 100644
 +                caps.fun && fun::running(ui) && !crate::transcription::engine::netease::ui_enabled()
 +            }
              #[cfg(hex_capture)]
--            Pane::Capture => ui.platform.scrawl.is_some(),
-+            Pane::Capture => {
+-            Pane::Annotate => ui.platform.scrawl.is_some(),
++            Pane::Annotate => {
 +                ui.platform.scrawl.is_some() && !crate::transcription::engine::netease::ui_enabled()
++            }
+             #[cfg(hex_capture)]
+-            Pane::Capture => ui.platform.scrawl.is_some() && ui.settings.capture_lab_on(),
++            Pane::Capture => {
++                ui.platform.scrawl.is_some()
++                    && ui.settings.capture_lab_on()
++                    && !crate::transcription::engine::netease::ui_enabled()
 +            }
              _ => true,
          }
      }
-@@ -408,18 +415,12 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
+@@ -422,26 +433,20 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
              }
          },
      );
@@ -434,23 +441,39 @@ index 3dd1f52..8e0942d 100644
 -        Vec::new()
 -    } else {
 -        let whats_new = pane_slot(ui, p, Pane::WhatsNew);
--        // Labs › New settings window: Labs goes last, as in the design.
--        let mut tail = vec![labs_slot, whats_new];
+-        // Labs › New settings window: Labs goes last, as in the design, with a
+-        // gap above the tail.
+-        let mut tail: Vec<El> = vec![labs_slot, whats_new];
 -        if p.rows_v2 {
 -            tail.reverse();
+-            tail.insert(
+-                0,
+-                el().key("nav-tail-gap")
+-                    .h(sidebar_v2::TAIL_GAP)
+-                    .w_full()
+-                    .a11y_hidden(),
+-            );
 -        }
 -        tail
 -    };
 +    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
-+    // Labs › New settings window: Labs goes last, as in the design.
-+    let mut tail = [labs_slot, whats_new];
++    // Labs › New settings window: Labs goes last, as in the design, with a
++    // gap above the tail.
++    let mut tail: Vec<El> = vec![labs_slot, whats_new];
 +    if p.rows_v2 {
 +        tail.reverse();
++        tail.insert(
++            0,
++            el().key("nav-tail-gap")
++                .h(sidebar_v2::TAIL_GAP)
++                .w_full()
++                .a11y_hidden(),
++        );
 +    }
      let nav = lists::source_list(col().key("nav"))
          .children(
              labs::main_panes(ui)
-@@ -696,9 +697,7 @@ const OPENCODE_URL: &str = "https://opencode.ai";
+@@ -718,9 +723,7 @@ const OPENCODE_URL: &str = "https://opencode.ai";
  /// processing off does not show it at all. Labs › New settings window sets
  /// the whole line alike.
  fn built_with_opencode(p: Paint) -> Option<El> {
@@ -461,7 +484,7 @@ index 3dd1f52..8e0942d 100644
          return None;
      }
      let c = &p.k.c;
-@@ -757,8 +756,7 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
+@@ -779,8 +782,7 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
  
  /// Published releases can link to their notes; test builds keep their badge.
  fn version_line(ui: &Ui, p: Paint, version: El) -> El {
@@ -487,10 +510,10 @@ index 50502ad..e4f8cc9 100644
              "{} is not installed; choose another model or install it",
              model.name
 diff --git a/src/transcription/models.rs b/src/transcription/models.rs
-index 95e2ce8..7796ae4 100644
+index 4d349b8..038872a 100644
 --- a/src/transcription/models.rs
 +++ b/src/transcription/models.rs
-@@ -420,6 +420,10 @@ pub(crate) fn validate_where(
+@@ -430,6 +430,10 @@ pub(crate) fn validate_where(
          bail!("unsupported transcription language: {}", selection.language);
      }
      let model = definition(selection.model);

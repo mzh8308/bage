@@ -1,8 +1,8 @@
 diff --git a/src/app_settings/labs.rs b/src/app_settings/labs.rs
-index c1f046a..a8689f9 100644
+index 58700cd..21359c9 100644
 --- a/src/app_settings/labs.rs
 +++ b/src/app_settings/labs.rs
-@@ -140,6 +140,8 @@ pub struct LabsSettings {
+@@ -168,6 +168,8 @@ pub struct LabsSettings {
      /// instead of closing it on media playback or after the 20 s burst window;
      /// headset audio stays in call quality while the microphone is open.
      pub keep_bluetooth_mic_warm: bool,
@@ -11,7 +11,7 @@ index c1f046a..a8689f9 100644
      /// `hex dictation start|toggle --mic <name>` records that dictation from
      /// the microphone named, leaving the saved one as it is (macOS; Labs ›
      /// Pick the microphone from the CLI).
-@@ -708,6 +710,7 @@ impl Default for LabsSettings {
+@@ -801,6 +803,7 @@ impl Default for LabsSettings {
              keep_microphone_open: false,
              keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
              keep_bluetooth_mic_warm: false,
@@ -20,10 +20,10 @@ index c1f046a..a8689f9 100644
              backup_microphone: false,
              backup_microphone_device: None,
 diff --git a/src/control/settings/registry.rs b/src/control/settings/registry.rs
-index a35c862..f285f37 100644
+index 317b932..b6669f2 100644
 --- a/src/control/settings/registry.rs
 +++ b/src/control/settings/registry.rs
-@@ -447,6 +447,11 @@ pub(super) const KEYS: &[Key] = &[
+@@ -587,6 +587,11 @@ pub(super) const KEYS: &[Key] = &[
          Kind::Bool,
          "Labs: keep a Bluetooth headset's microphone open between dictations so recording starts right away without Bluetooth profile switching; headset audio quality stays active while open (macOS)",
      ),
@@ -98,10 +98,10 @@ index 897edbb..c3450aa 100644
 +    ("Watch for manual edits right after pasting a dictation and automatically add recognized terms to your NetEase cloud dictionary.", "Dikte yapıştırıldıktan sonraki elle düzeltmeleri izler ve terimleri otomatik olarak NetEase bulut sözlüğüne ekler."),
  ];
 diff --git a/src/labs/card.rs b/src/labs/card.rs
-index c37fe22..c1645da 100644
+index 1faa205..1460033 100644
 --- a/src/labs/card.rs
 +++ b/src/labs/card.rs
-@@ -118,6 +118,7 @@ impl Feature {
+@@ -117,6 +117,7 @@ impl Feature {
              Self::RiseAndFallSounds => "Rise and fall sounds",
              Self::MeetAppSpeakerNames => "Google Meet speaker names",
              Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
@@ -120,10 +120,10 @@ index c37fe22..c1645da 100644
                  "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays."
              }
 diff --git a/src/labs/description.rs b/src/labs/description.rs
-index 61f9427..213a77b 100644
+index 15f250f..85fd2d9 100644
 --- a/src/labs/description.rs
 +++ b/src/labs/description.rs
-@@ -339,6 +339,9 @@ impl Feature {
+@@ -336,6 +336,9 @@ impl Feature {
              Self::KeepBluetoothMicWarm => {
                  "Keep a Bluetooth headset's microphone open between dictations on macOS so recording starts right away without profile switching; headset audio quality stays active while the microphone is open"
              }
@@ -134,10 +134,10 @@ index 61f9427..213a77b 100644
                  "When the saved microphone opens but delivers only digital silence (a wireless receiver whose transmitter is off), that dictation records from the backup (labs.backup_microphone_device, System default by default) with no audio lost; every dictation checks the saved microphone again (macOS)"
              }
 diff --git a/src/labs/feature.rs b/src/labs/feature.rs
-index e8a6707..091472b 100644
+index 22903fd..2ac6c63 100644
 --- a/src/labs/feature.rs
 +++ b/src/labs/feature.rs
-@@ -301,6 +301,7 @@ define_features! {
+@@ -303,6 +303,7 @@ define_features! {
      RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
      MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
      KeepBluetoothMicWarm => labs(keep_bluetooth_mic_warm), "keep-bluetooth-mic-warm", Dictation, Everyone, MACOS_WINDOWS, 20261203;
@@ -146,10 +146,10 @@ index e8a6707..091472b 100644
      BackupMicrophone => labs(backup_microphone), "backup-microphone", Dictation, Everyone, MACOS, 20261210, extra: ["labs.backup_microphone_device"];
      AirPodsDirectCapture => labs(airpods_direct_capture), "airpods-direct-capture", Dictation, Everyone, LINUX, 20261203;
 diff --git a/src/labs/gates.rs b/src/labs/gates.rs
-index 99658bd..114464b 100644
+index 8a0d505..6cd398a 100644
 --- a/src/labs/gates.rs
 +++ b/src/labs/gates.rs
-@@ -557,6 +557,12 @@ pub fn keep_bluetooth_mic_warm() -> bool {
+@@ -565,6 +565,12 @@ pub fn keep_bluetooth_mic_warm() -> bool {
      feature_on(Feature::KeepBluetoothMicWarm)
  }
  
@@ -163,10 +163,10 @@ index 99658bd..114464b 100644
  /// one dictation from the microphone named (macOS; read by each control
  /// request that names one).
 diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
-index 72abb89..bc4edc4 100644
+index f241215..c7b8bb0 100644
 --- a/src/rune_ui/labs.rs
 +++ b/src/rune_ui/labs.rs
-@@ -1042,6 +1042,11 @@ fn rows(ui: &Ui) -> Vec<Row> {
+@@ -1028,6 +1028,11 @@ fn rows(ui: &Ui) -> Vec<Row> {
      // macOS opens dictation's microphone through Apple's voice processing, so
      // Control Center's Mic Mode can offer Voice Isolation, and can keep a
      // Bluetooth dictation microphone warm across dictations.
@@ -179,10 +179,10 @@ index 72abb89..bc4edc4 100644
          rows.push(row(Feature::KeepBluetoothMicWarm, Some(&MIC)));
          rows.push(row(Feature::AirpodsStereo, Some(&MIC)));
 diff --git a/src/rune_ui/labs/keys.rs b/src/rune_ui/labs/keys.rs
-index a63435f..c1ee986 100644
+index 1ebb08f..12132e1 100644
 --- a/src/rune_ui/labs/keys.rs
 +++ b/src/rune_ui/labs/keys.rs
-@@ -123,6 +123,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
+@@ -122,6 +122,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
          Feature::RiseAndFallSounds => "lab-rise-and-fall-sounds",
          Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
          Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
@@ -203,10 +203,10 @@ index 301c791..7e9de09 100644
  pub(crate) mod login_item;
  pub(crate) mod netease_actions;
 diff --git a/src/windows/dictation/output.rs b/src/windows/dictation/output.rs
-index 0b9cc53..db8d9ad 100644
+index 2212543..d26fd4f 100644
 --- a/src/windows/dictation/output.rs
 +++ b/src/windows/dictation/output.rs
-@@ -43,9 +43,17 @@ impl OutputAdapter for WindowsOutputAdapter<'_> {
+@@ -93,9 +93,17 @@ impl OutputAdapter for WindowsOutputAdapter<'_> {
                  })
              }
              InsertPlan::Paste { send, standalone } => {
@@ -225,10 +225,10 @@ index 0b9cc53..db8d9ad 100644
                      let sent = paster
                          .press_return()
 diff --git a/src/windows/input.rs b/src/windows/input.rs
-index 5d7a366..4fc1b83 100644
+index c1763d2..edecb9f 100644
 --- a/src/windows/input.rs
 +++ b/src/windows/input.rs
-@@ -738,6 +738,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
+@@ -748,6 +748,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
      // and both must know what AltGr sent.
      modifiers::note_left_control(left_control, is_down);
      let vk = track_numpad(event, is_down).unwrap_or(event.vkCode);

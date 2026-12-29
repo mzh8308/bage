@@ -1,8 +1,8 @@
 diff --git a/src/desktop/i18n.rs b/src/desktop/i18n.rs
-index de7045a..c2e778d 100644
+index b24f40d..eabd962 100644
 --- a/src/desktop/i18n.rs
 +++ b/src/desktop/i18n.rs
-@@ -60,6 +60,7 @@ mod meetings;
+@@ -61,6 +61,7 @@ mod meetings;
  mod menu;
  mod middle_mouse;
  mod model_switch;
@@ -10,7 +10,7 @@ index de7045a..c2e778d 100644
  mod models_dev;
  mod navigation;
  pub(crate) mod numbers;
-@@ -446,6 +447,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
+@@ -452,6 +453,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
          hide_unanswered_invites::TRANSLATIONS,
          meet_calendar_account::TRANSLATIONS,
          translate_lab::TRANSLATIONS,
@@ -76,7 +76,7 @@ index 0000000..fe4f8ba
 +    ("Switch account", "Hesabı değiştir"),
 +];
 diff --git a/src/desktop/i18n/screenshots.rs b/src/desktop/i18n/screenshots.rs
-index 83fb2c3..3f92304 100644
+index 0397615..cd78861 100644
 --- a/src/desktop/i18n/screenshots.rs
 +++ b/src/desktop/i18n/screenshots.rs
 @@ -57,6 +57,7 @@ pub(super) fn entries(
@@ -87,7 +87,7 @@ index 83fb2c3..3f92304 100644
              super::confirm_cancel::FRENCH,
              super::chinese_output::FRENCH,
              super::cohere_v2::FRENCH,
-@@ -137,6 +138,7 @@ pub(super) fn entries(
+@@ -140,6 +141,7 @@ pub(super) fn entries(
              super::last_session::PORTUGUESE,
              super::speaker_names::PORTUGUESE,
              super::model_switch::PORTUGUESE,
@@ -95,7 +95,7 @@ index 83fb2c3..3f92304 100644
              super::confirm_cancel::PORTUGUESE,
              super::chinese_output::PORTUGUESE,
              super::cohere_v2::PORTUGUESE,
-@@ -217,6 +219,7 @@ pub(super) fn entries(
+@@ -223,6 +225,7 @@ pub(super) fn entries(
              super::last_session::RUSSIAN,
              super::speaker_names::RUSSIAN,
              super::model_switch::RUSSIAN,
@@ -103,7 +103,7 @@ index 83fb2c3..3f92304 100644
              super::confirm_cancel::RUSSIAN,
              super::chinese_output::RUSSIAN,
              super::cohere_v2::RUSSIAN,
-@@ -297,6 +300,7 @@ pub(super) fn entries(
+@@ -306,6 +309,7 @@ pub(super) fn entries(
              super::last_session::HUNGARIAN,
              super::speaker_names::HUNGARIAN,
              super::model_switch::HUNGARIAN,
@@ -111,7 +111,7 @@ index 83fb2c3..3f92304 100644
              super::confirm_cancel::HUNGARIAN,
              super::chinese_output::HUNGARIAN,
              super::cohere_v2::HUNGARIAN,
-@@ -377,6 +381,7 @@ pub(super) fn entries(
+@@ -389,6 +393,7 @@ pub(super) fn entries(
              super::last_session::TURKISH,
              super::speaker_names::TURKISH,
              super::model_switch::TURKISH,
@@ -134,7 +134,7 @@ index bad7685..97a5a77 100644
          .and_then(|engine| engine.held_selection())
          .unwrap_or_else(|| crate::app_settings::transcription_selection().1);
 diff --git a/src/rune_ui/agent_card/tutorial.rs b/src/rune_ui/agent_card/tutorial.rs
-index 27e267c..7752f30 100644
+index d1f1aa2..6b7bc94 100644
 --- a/src/rune_ui/agent_card/tutorial.rs
 +++ b/src/rune_ui/agent_card/tutorial.rs
 @@ -25,6 +25,9 @@ pub(in crate::rune_ui) fn first_row_key(ui: &Ui) -> &'static str {
@@ -148,7 +148,7 @@ index 27e267c..7752f30 100644
      let (title, rows) = if tutorial_done(ui) {
          (tr("Agents"), done_rows(ui, p))
 diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
-index be75d97..b3a4023 100644
+index 48584b9..d16006f 100644
 --- a/src/rune_ui/general.rs
 +++ b/src/rune_ui/general.rs
 @@ -28,6 +28,7 @@ use crate::desktop::onboarding::PermissionKind;
@@ -159,15 +159,15 @@ index be75d97..b3a4023 100644
  mod model_switch;
  pub(in crate::rune_ui) mod my_languages;
  mod page;
-@@ -159,6 +160,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
-             rows.push(row.into());
-         }
+@@ -163,6 +164,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+         // but the other model is still Hex's to choose (#4606).
+         rows.extend(model_switch::rows(ui, p, layer));
      }
 +    if crate::transcription::engine::netease::ui_enabled() { return netease_account::rows(ui, p, rows); }
      rows.push(language_row(ui, p, layer).into());
      rows.extend(chinese::rows(ui, p, layer));
      rows.extend(my_languages::rows(ui, p, layer));
-@@ -771,6 +773,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -775,6 +777,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
      let vocabulary_note = vocabulary_note
          .as_deref()
          .or(v2.then(|| tr("Names and terms Hex should spell your way")));
@@ -175,7 +175,7 @@ index be75d97..b3a4023 100644
      rows.push(
          icon_row(
              p,
-@@ -789,6 +792,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -793,6 +796,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
          )
          .into(),
      );
@@ -183,7 +183,7 @@ index be75d97..b3a4023 100644
      // Labs › Switch model with keyboard language: its mappings, while on,
      // under a row naming the lab, as Calendars heads the meetings under it.
      if ui.platform.caps.keyboard_model_switching {
-@@ -854,7 +858,9 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+@@ -858,7 +862,9 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
      }
      // macOS runs its models on Metal or Apple's speech engine.
      #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -244,12 +244,12 @@ index 0000000..e4348df
 +    .into()
 +}
 diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
-index b0015c3..69b49a3 100644
+index 47e2d50..d80b9d9 100644
 --- a/src/rune_ui/labs.rs
 +++ b/src/rune_ui/labs.rs
 @@ -55,6 +55,10 @@ use live_text::{live_text_note, remote_stream_note};
  
- /// Capture holds screenshots, recording, and Annotate in one pane.
+ /// The sidebar's panes: Annotate and Capture sit beside each other.
  pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
 +    if crate::transcription::engine::netease::ui_enabled() {
 +        // 网易版只留通用和历史记录：输出、会议、Annotate、快捷键都随本地模型或编程助手走。
@@ -259,7 +259,7 @@ index b0015c3..69b49a3 100644
      if super::shortcuts::available(ui) {
          panes.push(Pane::Shortcuts);
 diff --git a/src/rune_ui/output.rs b/src/rune_ui/output.rs
-index e28b51d..1fecf90 100644
+index 1e4db1a..66a2809 100644
 --- a/src/rune_ui/output.rs
 +++ b/src/rune_ui/output.rs
 @@ -209,9 +209,10 @@ pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
@@ -277,35 +277,51 @@ index e28b51d..1fecf90 100644
      // and any rewrite, before the transformations below.
      if ui.settings.labs.dictation_style {
 diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
-index 171ca94..3dd1f52 100644
+index 6afdeef..2f07b46 100644
 --- a/src/rune_ui/sidebar.rs
 +++ b/src/rune_ui/sidebar.rs
-@@ -408,12 +408,18 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
+@@ -422,20 +422,26 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
              }
          },
      );
 -    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
--    // Labs › New settings window: Labs goes last, as in the design.
--    let mut tail = [labs_slot, whats_new];
+-    // Labs › New settings window: Labs goes last, as in the design, with a
+-    // gap above the tail.
+-    let mut tail: Vec<El> = vec![labs_slot, whats_new];
 -    if p.rows_v2 {
 -        tail.reverse();
+-        tail.insert(
+-            0,
+-            el().key("nav-tail-gap")
+-                .h(sidebar_v2::TAIL_GAP)
+-                .w_full()
+-                .a11y_hidden(),
+-        );
 -    }
 +    // 网易版没有实验室和新功能入口：侧栏只列 main_panes 里的通用与历史记录。
 +    let tail: Vec<El> = if crate::transcription::engine::netease::ui_enabled() {
 +        Vec::new()
 +    } else {
 +        let whats_new = pane_slot(ui, p, Pane::WhatsNew);
-+        // Labs › New settings window: Labs goes last, as in the design.
-+        let mut tail = vec![labs_slot, whats_new];
++        // Labs › New settings window: Labs goes last, as in the design, with a
++        // gap above the tail.
++        let mut tail: Vec<El> = vec![labs_slot, whats_new];
 +        if p.rows_v2 {
 +            tail.reverse();
++            tail.insert(
++                0,
++                el().key("nav-tail-gap")
++                    .h(sidebar_v2::TAIL_GAP)
++                    .w_full()
++                    .a11y_hidden(),
++            );
 +        }
 +        tail
 +    };
      let nav = lists::source_list(col().key("nav"))
          .children(
              labs::main_panes(ui)
-@@ -690,7 +696,9 @@ const OPENCODE_URL: &str = "https://opencode.ai";
+@@ -712,7 +718,9 @@ const OPENCODE_URL: &str = "https://opencode.ai";
  /// processing off does not show it at all. Labs › New settings window sets
  /// the whole line alike.
  fn built_with_opencode(p: Paint) -> Option<El> {
@@ -316,7 +332,7 @@ index 171ca94..3dd1f52 100644
          return None;
      }
      let c = &p.k.c;
-@@ -749,7 +757,8 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
+@@ -771,7 +779,8 @@ fn release_notes_url(ui: &Ui) -> Option<String> {
  
  /// Published releases can link to their notes; test builds keep their badge.
  fn version_line(ui: &Ui, p: Paint, version: El) -> El {

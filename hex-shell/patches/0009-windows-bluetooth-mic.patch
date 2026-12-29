@@ -41,7 +41,7 @@ index 4fe8be1..d1d2aa8 100644
          #[cfg(test)]
          if self.window.is_some() {
 diff --git a/src/audio/open.rs b/src/audio/open.rs
-index a09efa5..ad8f8fe 100644
+index 5bef456..4b359d3 100644
 --- a/src/audio/open.rs
 +++ b/src/audio/open.rs
 @@ -286,8 +286,51 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
@@ -105,7 +105,7 @@ index a09efa5..ad8f8fe 100644
      let resolve = |selected: Option<&str>| {
          resolve_input(
              request.device_override.as_deref(),
-@@ -503,7 +545,8 @@ fn open_pinned_source(
+@@ -518,7 +560,8 @@ fn open_pinned_source(
  
  /// Returns the resolved device's name when dictation's configured input
  /// lands on [`Transport::Bluetooth`], without opening any audio stream.
@@ -115,7 +115,7 @@ index a09efa5..ad8f8fe 100644
  pub(super) fn resolved_bluetooth_device(
      device_override: Option<&str>,
      selected: Option<&str>,
-@@ -532,32 +575,85 @@ pub(super) fn resolved_bluetooth_device(
+@@ -547,32 +590,85 @@ pub(super) fn resolved_bluetooth_device(
      }
  }
  
@@ -291,7 +291,7 @@ index 5e1fa68..7332f28 100644
      /// Which capture path was requested and opened (Labs › Voice isolation).
      pub voice_path: VoicePath,
 diff --git a/src/audio/transport.rs b/src/audio/transport.rs
-index 944855f..1f00f22 100644
+index 0bbe111..cc9df3e 100644
 --- a/src/audio/transport.rs
 +++ b/src/audio/transport.rs
 @@ -45,10 +45,24 @@ pub(super) fn transport(_device: &Device) -> Transport {
@@ -328,7 +328,7 @@ index 944855f..1f00f22 100644
          _ => Transport::Other,
      }
  }
-@@ -220,4 +235,14 @@ mod tests {
+@@ -229,4 +244,14 @@ mod tests {
          assert!(!is_continuity_capture(u32::from_be_bytes(*b"bltn")));
          assert!(!is_continuity_capture(u32::from_be_bytes(*b"virt")));
      }
@@ -344,10 +344,10 @@ index 944855f..1f00f22 100644
 +    }
  }
 diff --git a/src/labs.rs b/src/labs.rs
-index c0b5920..f5a454c 100644
+index b8b48ae..d46f1cd 100644
 --- a/src/labs.rs
 +++ b/src/labs.rs
-@@ -968,10 +968,13 @@ mod tests {
+@@ -980,10 +980,13 @@ mod tests {
          assert_eq!(feature.title(), "Keep Bluetooth microphone warm");
          assert_eq!(feature.group(), Group::Dictation);
          assert_eq!(feature.audience(), Audience::Everyone);
@@ -364,10 +364,10 @@ index c0b5920..f5a454c 100644
          assert_eq!(
              Feature::for_settings_key("labs.keep_bluetooth_mic_warm"),
 diff --git a/src/labs/feature.rs b/src/labs/feature.rs
-index 6fe0fc2..94d2a5d 100644
+index dbcc351..22903fd 100644
 --- a/src/labs/feature.rs
 +++ b/src/labs/feature.rs
-@@ -305,7 +305,7 @@ define_features! {
+@@ -302,7 +302,7 @@ define_features! {
      ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
      RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
      MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;

@@ -55,12 +55,12 @@ index a9ed574..a6b007b 100644
 +    ("Ctrl+Alt+T translates, Ctrl+Alt+A asks about selected text.", "Ctrl+Alt+T çevirir, Ctrl+Alt+A seçili metin hakkında sorar."),
  ];
 diff --git a/src/rune_ui/general.rs b/src/rune_ui/general.rs
-index 2c8eed6..624053e 100644
+index d66017d..4d9aeee 100644
 --- a/src/rune_ui/general.rs
 +++ b/src/rune_ui/general.rs
-@@ -142,7 +142,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
-             rows.push(row.into());
-         }
+@@ -164,7 +164,7 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+         // but the other model is still Hex's to choose (#4606).
+         rows.extend(model_switch::rows(ui, p, layer));
      }
 -    if crate::transcription::engine::netease::ui_enabled() { rows.push(netease_account::row(ui, p)); }
 +    if crate::transcription::engine::netease::ui_enabled() { rows.extend(netease_account::rows(ui, p, layer)); }
@@ -247,10 +247,10 @@ index 23ac280..c810f18 100644
  pub(crate) mod raw_input;
  pub(crate) mod rune;
 diff --git a/src/windows/app.rs b/src/windows/app.rs
-index b7554d3..9bbbb98 100644
+index 3f98b25..cdbb193 100644
 --- a/src/windows/app.rs
 +++ b/src/windows/app.rs
-@@ -667,6 +667,9 @@ impl WindowsDesktopHost {
+@@ -696,6 +696,9 @@ impl WindowsDesktopHost {
          let (updates, update_receiver) = mpsc::channel();
          let (swap_failure_sender, swap_failures) = mpsc::channel();
          let (commands, command_receiver) = mpsc::channel();
@@ -261,10 +261,10 @@ index b7554d3..9bbbb98 100644
          let config = crate::windows::dictation::WindowsDictationConfig {
              swap_failures: Some(swap_failure_sender),
 diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
-index eeb8f12..14a71c2 100644
+index 6a940b9..3909d91 100644
 --- a/src/windows/dictation.rs
 +++ b/src/windows/dictation.rs
-@@ -688,6 +688,7 @@ pub fn run(
+@@ -725,6 +725,7 @@ pub fn run(
          }
          // A tray or `hex` command acts as its shortcut would, at once; a
          // printing stop's reply rides with the capture it finishes.

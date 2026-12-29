@@ -236,7 +236,7 @@ index ab1314d..a827924 100644
      ] {
          if !rows.is_empty() {
 diff --git a/src/rune_ui/general/page_v2.rs b/src/rune_ui/general/page_v2.rs
-index 413c8fd..c2a92a4 100644
+index 9c34f2a..a8d4afa 100644
 --- a/src/rune_ui/general/page_v2.rs
 +++ b/src/rune_ui/general/page_v2.rs
 @@ -47,6 +47,7 @@ const GROUPS: &[(&str, &[&str])] = &[
